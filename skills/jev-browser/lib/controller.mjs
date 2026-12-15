@@ -12,6 +12,8 @@ export const STATUS = Object.freeze({
   max_steps: "max_steps",
   budget_exhausted: "budget_exhausted",
   timeout: "timeout",
+  needs_claude: "needs_claude", // action confidence below thresholds.escalateBelow: the caller (an LLM) decides the next step
+  aborted: "aborted", // the lease on the tab ended: Stop pressed, someone else used the tab, or the tab closed
   error: "error",
 });
 
@@ -65,7 +67,7 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
   };
   let handedOff = false;
   /** Screenshot (while the browser is still open), close the browser, then assemble the result. */
-  const conclude = async (status, extra = {}, { success = false } = {}) => {
+  const conclude = async (status, extra = {}, { success = false, keep } = {}) => {
     await snap("final");
     if (screenshotPath && obs) {
       try {
@@ -76,7 +78,7 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
     }
     if (!handedOff) {
       try {
-        await driver.finish({ success });
+        await driver.finish({ success, ...(keep !== undefined ? { keep } : {}) });
       } catch (error) {
         result.finishError = error.message;
       }
@@ -157,6 +159,19 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
         return await conclude(STATUS.needs_user, { blocker: decision.blocker.top, blockerProbability: decision.blocker.p, handOff, reason: `blocker "${decision.blocker.top}" detected; the user must intervene in the browser` });
       }
 
+      if (thr.escalateBelow > 0 && decision.actionConfidence !== null && decision.actionConfidence < thr.escalateBelow) {
+        await journal?.append(redact({ ...stepRow, outcome: "needs_claude" }, secretValues));
+        return await conclude(
+          STATUS.needs_claude,
+          {
+            actionConfidence: decision.actionConfidence,
+            reason: `Jev is unsure what to do next (action confidence ${decision.actionConfidence.toFixed(2)} < escalateBelow ${thr.escalateBelow}); the page is left as it is for the caller to decide`,
+            suggestions: escalationHints(decision, obs),
+          },
+          { keep: true },
+        );
+      }
+
       let chosen = chooseAction({ decision, obs, meta, blocked: memory.blocked, tried: memory.tried, hash, allInputs, thr });
       if (chosen?.kind === "stop" && decision.goalDone >= thr.goalDoneFinal && decision.goalDone < thr.goalDone) {
         // "Probably done" is not "done": before accepting a stop at 70–85 %, spend one more step on an untried action if any.
@@ -228,6 +243,10 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
     }
     return await conclude(STATUS.max_steps, { goalDoneProbability: p, reason: `reached maxSteps=${config.maxSteps}` });
   } catch (error) {
+    if (error.code === "EJEV_ABORTED") {
+      log(error.message);
+      return await conclude(STATUS.aborted, { reason: error.reason ?? error.message });
+    }
     log(`error: ${error.message}`);
     return await conclude(STATUS.error, { error: redact(error.message, secretValues), errorCode: error.code ?? null });
   }
@@ -355,6 +374,19 @@ async function executeAction({ driver, chosen, obs, allInputs, client, goal, sec
     default:
       return sleep(0);
   }
+}
+
+/** What Jev was weighing when it escalated, so the caller can decide without re-reading the page. */
+export function escalationHints(decision, obs) {
+  const byId = new Map(obs.elements.map((el) => [el.id, el]));
+  const round3 = (n) => Math.round(n * 1000) / 1000;
+  const targets = (list) => list.slice(0, 3).map(([id, p]) => ({ id, p: round3(p), element: byId.has(id) ? describeElement(byId.get(id)) : null }));
+  return {
+    actions: decision.actions.slice(0, 4).map(([action, p]) => ({ action, p: round3(p) })),
+    clickTargets: targets(decision.clickTargets),
+    typeTargets: targets(decision.typeTargets),
+    goalDone: round3(decision.goalDone),
+  };
 }
 
 function describeTargets(answers, obs) {

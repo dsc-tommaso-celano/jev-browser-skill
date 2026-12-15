@@ -6,6 +6,7 @@ import { deepMerge, expandHome, isRecord, readJson, writeJson } from "./util.mjs
 import { isLoopbackBaseUrl } from "./typesafe.mjs";
 
 export const CONFIG_VERSION = 1;
+export const BACKENDS = Object.freeze(["ego", "chrome", "safari", "extension"]);
 
 export const DEFAULTS = Object.freeze({
   version: CONFIG_VERSION,
@@ -17,7 +18,7 @@ export const DEFAULTS = Object.freeze({
   maxRetries: 2,
   pricePerMtok: 0.042, // USD per million input tokens (billing is input-only)
   // Browser
-  backend: "ego", // ego | chrome | safari
+  backend: "ego", // ego | chrome | safari | extension
   // Controller budgets
   maxSteps: 25,
   budgetUsd: 0.25,
@@ -32,6 +33,7 @@ export const DEFAULTS = Object.freeze({
     blocker: 0.6, // choice probability of a non-"none" blocker that pauses for the user
     noChangeLimit: 3, // consecutive no-effect actions before giving up
     regressed: 0.6, // probability mass on "moved away" that triggers go_back
+    escalateBelow: 0, // hand the page back to the caller (status needs_claude) when the action confidence is below this; 0 = never
   },
   observation: {
     maxCandidates: 100, // interactive elements offered as Choice options (API max 255)
@@ -54,6 +56,13 @@ export const DEFAULTS = Object.freeze({
     windowSize: "1280,900",
     keepOnSuccess: true,
     extraArgs: [],
+  },
+  extension: {
+    port: 47615, // must match the port in the Jev Bridge extension options
+    tokenFile: null, // default ~/.config/jev-browser/bridge-token (created on first use, 0600)
+    connectTimeoutMs: 35_000, // how long a run waits for the extension to connect
+    keepOnSuccess: true, // leave a tab Jev opened in place after a successful run
+    keepOnFailure: true, // ...and after any other outcome (a borrowed tab is never closed)
   },
   safari: {
     port: 0, // 0 = pick a free port
@@ -119,6 +128,7 @@ export const ENV = Object.freeze({
   chromeCdpUrl: "JEV_BROWSER_CHROME_CDP_URL",
   headless: "JEV_BROWSER_HEADLESS",
   egoServerName: "JEV_BROWSER_EGO_SERVER_NAME",
+  bridgePort: "JEV_BRIDGE_PORT",
 });
 
 export function userConfigPath(home = os.homedir()) {
@@ -143,6 +153,7 @@ function fromEnv(env) {
     out.chrome = { ...(out.chrome ?? {}), headless: /^(1|true|yes)$/i.test(env[ENV.headless]) };
   }
   if (env[ENV.egoServerName]) out.ego = { serverName: env[ENV.egoServerName] };
+  if (env[ENV.bridgePort]) out.extension = { port: Number(env[ENV.bridgePort]) };
   return out;
 }
 
@@ -223,8 +234,11 @@ export async function loadConfig({ flags = {}, env = process.env, cwd = process.
 
   merged.journalDir = expandHome(merged.journalDir, home);
   merged.chrome.userDataDir = expandHome(merged.chrome.userDataDir, home);
-  if (!["ego", "chrome", "safari"].includes(merged.backend)) {
-    throw new Error(`Unknown backend "${merged.backend}" (expected ego, chrome or safari)`);
+  if (!BACKENDS.includes(merged.backend)) {
+    throw new Error(`Unknown backend "${merged.backend}" (expected ${BACKENDS.join(", ")})`);
+  }
+  if (!(merged.thresholds.escalateBelow >= 0 && merged.thresholds.escalateBelow < 1)) {
+    throw new Error("Config thresholds.escalateBelow must be between 0 (off) and 1");
   }
   merged.thresholds.configured = configuredThresholds;
   for (const key of ["maxSteps", "budgetUsd", "maxMs", "timeoutMs"]) {

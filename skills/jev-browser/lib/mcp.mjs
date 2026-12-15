@@ -8,14 +8,14 @@ import { TypeSafeClient } from "./typesafe.mjs";
 import { doctor } from "./doctor.mjs";
 import { rankProbabilities } from "./util.mjs";
 
-export const MCP_VERSION = "0.1.2";
+export const MCP_VERSION = "0.2.0";
 const SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const TOOLS = [
   {
     name: "jev_browse",
     description:
-      "Drive a real browser (ego lite by default, or Chrome/Safari) toward a natural-language goal. Jev (TypeSafe System One) judges each page; code executes clicks, typing, scrolling and navigation with budgets and loop detection. Returns a status (success | needs_user | stuck | max_steps | budget_exhausted | timeout | error), the final URL/title/text excerpt, cost and a journal path. Provide any values that must be typed via `inputs` (Jev selects values, it never invents text); put passwords in `secrets` so they are typed but never sent to the model.",
+      "Drive a real browser (ego lite by default, or Chrome/Safari, or the user's own Chrome through the Jev Bridge extension) toward a natural-language goal. Jev (TypeSafe System One) judges each page; code executes clicks, typing, scrolling and navigation with budgets and loop detection. Returns a status (success | needs_user | needs_claude | aborted | stuck | max_steps | budget_exhausted | timeout | error), the final URL/title/text excerpt, cost and a journal path. Provide any values that must be typed via `inputs` (Jev selects values, it never invents text); put passwords in `secrets` so they are typed but never sent to the model. Hybrid use with Claude in Chrome: backend=extension with tab_id = the Claude in Chrome tab id; Jev works in that tab and hands it back (resume.tabId). needs_claude means Jev was unsure (see suggestions); aborted means the user pressed Stop or someone else used the tab. In both cases, and on stuck/max_steps, continue yourself with Claude in Chrome in the same tab.",
     inputSchema: {
       type: "object",
       properties: {
@@ -23,7 +23,9 @@ export const TOOLS = [
         url: { type: "string", description: "Start URL. Required unless space_id resumes an ego task space." },
         inputs: { type: "object", additionalProperties: { type: "string" }, description: "Named values available for typing, e.g. {\"query\": \"blue widget\", \"email\": \"a@b.c\"}." },
         secrets: { type: "object", additionalProperties: { type: "string" }, description: "Like inputs, but hidden from the model (passwords, tokens)." },
-        backend: { type: "string", enum: ["ego", "chrome", "safari"] },
+        backend: { type: "string", enum: ["ego", "chrome", "safari", "extension"] },
+        tab_id: { type: "integer", description: "extension only: lease this existing Chrome tab (for example the tab id Claude in Chrome's tabs_context_mcp reports) instead of opening a new one. The tab is never closed by Jev." },
+        escalate_below: { type: "number", minimum: 0, maximum: 0.99, description: "Return needs_claude when Jev's confidence in its next action is below this (0 = never). 0.5 is a reasonable start." },
         max_steps: { type: "integer", minimum: 1, maximum: 200 },
         budget_usd: { type: "number", minimum: 0.001 },
         space_id: { type: "integer", description: "ego: resume an existing task space (after a needs_user hand-off)." },
@@ -40,8 +42,7 @@ export const TOOLS = [
     description: "Open a URL and return the page as the agent perceives it (url, title, headings, visible text, interactive elements). No Jev call, no actions.",
     inputSchema: {
       type: "object",
-      properties: { url: { type: "string" }, backend: { type: "string", enum: ["ego", "chrome", "safari"] }, headless: { type: "boolean" }, screenshot_path: { type: "string" } },
-      required: ["url"],
+      properties: { url: { type: "string" }, backend: { type: "string", enum: ["ego", "chrome", "safari", "extension"] }, tab_id: { type: "integer", description: "extension only: observe this existing tab instead of opening url." }, headless: { type: "boolean" }, screenshot_path: { type: "string" } },
     },
   },
   {
@@ -82,6 +83,7 @@ async function configFor(args = {}) {
   if (args.max_steps) flags.maxSteps = Number(args.max_steps);
   if (args.budget_usd) flags.budgetUsd = Number(args.budget_usd);
   if (args.model) flags.model = args.model;
+  if (args.escalate_below !== undefined) flags.thresholds = { escalateBelow: Number(args.escalate_below) };
   return loadConfig({ flags });
 }
 
@@ -100,6 +102,7 @@ export async function callTool(name, args = {}, { log = () => {} } = {}) {
         inputs: args.inputs ?? {},
         secrets: args.secrets ?? {},
         spaceId: args.space_id,
+        tabId: args.tab_id,
         keep: args.keep,
         headless: args.headless,
         screenshotPath: args.screenshot_path,
@@ -109,7 +112,8 @@ export async function callTool(name, args = {}, { log = () => {} } = {}) {
     }
     case "jev_observe": {
       const { config } = await configFor(args);
-      const out = await executeJob({ config, job: { mode: "observe", startUrl: args.url, headless: args.headless, screenshotPath: args.screenshot_path, keep: false }, log });
+      if (!args.url && args.tab_id === undefined) throw new Error("jev_observe needs url (or tab_id with backend extension)");
+      const out = await executeJob({ config, job: { mode: "observe", startUrl: args.url, tabId: args.tab_id, headless: args.headless, screenshotPath: args.screenshot_path, keep: args.tab_id !== undefined }, log });
       return { backend: out.backend, page: out.page };
     }
     case "jev_judge": {

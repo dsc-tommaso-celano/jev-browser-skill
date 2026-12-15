@@ -1,6 +1,6 @@
 {
   "name": "jev-browser",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Jev-judged browser automation skill: TypeSafe System One judgments + a code controller driving ego lite, Chrome or Safari.",
   "type": "module",
   "license": "MIT",

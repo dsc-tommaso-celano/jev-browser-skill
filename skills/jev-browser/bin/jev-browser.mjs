@@ -29,13 +29,16 @@ Usage:
   jev-browser config show | path | set <key.path> <value> | unset <key.path> | set-key [<key> | --from-env]
   jev-browser install [--targets a,b,c] [--dry-run] [--copy] [--uninstall]
   jev-browser mcp                     (MCP server over stdio, for Claude Desktop / Cursor / Codex)
+  jev-browser bridge-token            print the pairing token for the Jev Bridge Chrome extension
 
 run options:
   -g, --goal          natural-language goal (English gives the best accuracy)
   -u, --url           start URL (required unless --space-id resumes an ego task space)
   -i, --input k=v     value the agent may type (repeatable); quoted strings in the goal are added automatically
   -s, --secret k=v    like --input but hidden from the model (passwords)
-  -b, --backend       ego (default) | chrome | safari
+  -b, --backend       ego (default) | chrome | safari | extension (your Chrome via the Jev Bridge extension)
+      --tab-id N      extension: lease this existing tab (e.g. Claude in Chrome's) instead of opening one
+      --escalate-below P   stop with needs_claude when Jev's action confidence is below P (0 = never)
       --max-steps N   --budget-usd X   --max-ms N   --model jev-latest
       --space-id N    ego: resume an existing task space   --page-label p1
       --keep / --no-keep   keep the final page open (default: keep on success)
@@ -43,6 +46,7 @@ run options:
       --screenshot f  save a final PNG         --step-screenshots dir   save the page as Jev saw it before every step
       --dry-run       observe + print the first-step questions, no Jev call
       --json          print only the JSON result   -q, --quiet   no progress logs
+      exit codes: 0 success, 3 needs_user, 4 needs_claude, 5 aborted, 2 any other outcome
 
 tier:
   list (default)      the three judging tiers: what each is, what it needs, how to start it, its port,
@@ -92,6 +96,8 @@ const OPTIONS = {
   "no-keep": { type: "boolean" },
   headless: { type: "boolean" },
   "cdp-url": { type: "string" },
+  "tab-id": { type: "string" },
+  "escalate-below": { type: "string" },
   screenshot: { type: "string" },
   "step-screenshots": { type: "string" },
   "dry-run": { type: "boolean" },
@@ -144,6 +150,7 @@ function flagsFromValues(values) {
   if (values["no-journal"]) flags.keepJournal = false;
   if (values["cdp-url"]) flags.chrome = { cdpUrl: values["cdp-url"] };
   if (values.headless) flags.chrome = { ...(flags.chrome ?? {}), headless: true };
+  if (values["escalate-below"] !== undefined) flags.thresholds = { escalateBelow: Number(values["escalate-below"]) };
   return flags;
 }
 
@@ -170,6 +177,10 @@ function summarize(result) {
         ? `blocker: ${result.blocker} — the browser was handed to you; resume with --space-id ${spaceId} once done`
         : `blocker: ${result.blocker} — the browser was closed, not handed over; re-run when you can act in it (--keep leaves the page open)`,
     );
+  }
+  if (result.status === "needs_claude" && result.suggestions) {
+    const top = result.suggestions.actions.map((a) => `${a.action} ${a.p}`).join(", ");
+    lines.push(`Jev was weighing: ${top}; the page was left as it is${result.resume?.tabId !== undefined && result.resume?.tabId !== null ? ` (tab ${result.resume.tabId})` : ""}`);
   }
   if (result.journalDir) lines.push(`journal: ${result.journalDir}`);
   if (result.screenshot) lines.push(`screenshot: ${result.screenshot}`);
@@ -202,7 +213,7 @@ async function main(argv) {
     case "run": {
       const { config } = await loadConfig({ flags: flagsFromValues(values), ...(values.home ? { home: values.home } : {}) });
       if (!values.goal && !values["dry-run"]) throw new Error("--goal is required");
-      if (!values.url && !values["space-id"]) throw new Error("--url is required (or --space-id to resume an ego task space)");
+      if (!values.url && !values["space-id"] && !values["tab-id"]) throw new Error("--url is required (or --space-id to resume an ego task space, or --tab-id with --backend extension)");
       if (!config.apiKey && !values["dry-run"]) throw new Error("no TypeSafe API key: export TYPESAFE_API_KEY or run `jev-browser config set-key --from-env`");
       const job = {
         mode: values["dry-run"] ? "dry-run" : "run",
@@ -215,6 +226,7 @@ async function main(argv) {
         keep: values["no-keep"] ? false : values.keep ? true : undefined,
         headless: values.headless || undefined,
         cdpUrl: values["cdp-url"],
+        tabId: values["tab-id"] !== undefined ? Number(values["tab-id"]) : undefined,
         screenshotPath: values.screenshot ? path.resolve(values.screenshot) : undefined,
         stepScreenshotsDir: values["step-screenshots"] ? path.resolve(values["step-screenshots"]) : undefined,
       };
@@ -225,12 +237,21 @@ async function main(argv) {
         return 0;
       }
       print(result, values, summarize(result));
-      return result.status === "success" ? 0 : result.status === "needs_user" ? 3 : 2;
+      return { success: 0, needs_user: 3, needs_claude: 4, aborted: 5 }[result.status] ?? 2;
+    }
+    case "bridge-token": {
+      const { bridgeTokenPath, ensureBridgeToken } = await import("../lib/bridge.mjs");
+      const file = bridgeTokenPath(values.home);
+      const token = await ensureBridgeToken(file);
+      if (values.json) print({ token, file }, { json: true });
+      else process.stdout.write(`${token}\n`);
+      log(`(stored in ${file}; paste it in the Jev Bridge extension options)`);
+      return 0;
     }
     case "observe": {
       const { config } = await loadConfig({ flags: flagsFromValues(values), ...(values.home ? { home: values.home } : {}) });
-      if (!values.url) throw new Error("--url is required");
-      const out = await executeJob({ config, job: { mode: "observe", startUrl: values.url, headless: values.headless || undefined, cdpUrl: values["cdp-url"], screenshotPath: values.screenshot ? path.resolve(values.screenshot) : undefined, keep: values.keep ?? false }, log });
+      if (!values.url && !values["tab-id"]) throw new Error("--url is required (or --tab-id with --backend extension)");
+      const out = await executeJob({ config, job: { mode: "observe", startUrl: values.url, tabId: values["tab-id"] !== undefined ? Number(values["tab-id"]) : undefined, headless: values.headless || undefined, cdpUrl: values["cdp-url"], screenshotPath: values.screenshot ? path.resolve(values.screenshot) : undefined, keep: values.keep ?? false }, log });
       print(values.json ? out.page : { backend: out.backend, page: out.page }, values, `${out.page.title} <${out.page.url}> — ${out.page.elements.length} interactive elements`);
       return 0;
     }

@@ -66,6 +66,9 @@ export async function executeJob({ config, job, log = () => {} }) {
   if (config.backend === "chrome") {
     const { createChromeDriver } = await import("./backends/chrome.mjs");
     driver = await createChromeDriver({ config, job, log });
+  } else if (config.backend === "extension") {
+    const { createExtensionDriver } = await import("./backends/extension.mjs");
+    driver = await createExtensionDriver({ config, job, log });
   } else if (config.backend === "safari") {
     const { createSafariDriver } = await import("./backends/safari.mjs");
     driver = await createSafariDriver({ config, job, log });

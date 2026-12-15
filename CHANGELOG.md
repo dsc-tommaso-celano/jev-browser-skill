@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0 — 2026-12-15 (DSC fork)
+
+- New `extension` browser backend: drives tabs of your own Chrome through the **Jev Bridge**
+  extension (`extension/`), next to Claude in Chrome. No `chrome.debugger`, so the two never
+  compete for the DevTools protocol.
+- Tab leases: a run claims one tab (`--tab-id` / `tab_id` borrows an existing tab, for example
+  the one Claude in Chrome is using, and hands it back open). A leased tab shows an overlay with a
+  Stop button; Stop, closing the tab, or any trusted input in the tab ends the run with the new
+  status `aborted`.
+- Escalation: `thresholds.escalateBelow` (`--escalate-below`, MCP `escalate_below`) stops a run
+  with the new status `needs_claude` when Jev's confidence in its next action is low, leaves the
+  page untouched and returns `suggestions` (top actions and targets) for the caller.
+- `jev-browser bridge-token` prints the pairing token (created once, mode 0600).
+- Zero-dependency WebSocket bridge (`lib/bridge.mjs`) on 127.0.0.1, extension origin and token
+  checked.
+- SKILL.md: routing rules for Claude when both Claude in Chrome and `jev_browse` are available.
+- Exit codes: 4 needs_claude, 5 aborted.
+- Tests: bridge and driver unit tests with a fake extension; e2e loads the real extension in
+  headless Chrome for Testing and runs the shared scenarios plus borrowed-tab, takeover and Stop.
+
 ## 0.1.2 — 2026-09-22
 
 - Goal-aware candidate ordering: elements mentioning goal/input keywords are listed first, so long

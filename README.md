@@ -18,6 +18,11 @@
   <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT">
 </p>
 
+> **DSC fork.** Adds the `extension` backend: Jev drives tabs of your own Chrome through the
+> [Jev Bridge extension](extension/README.md), next to Claude in Chrome, with per-tab leases, a
+> Stop button, takeover detection and escalation back to Claude (`needs_claude`). See
+> [SKILL.md → Working next to Claude in Chrome](skills/jev-browser/SKILL.md#working-next-to-claude-in-chrome-extension-backend).
+
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
