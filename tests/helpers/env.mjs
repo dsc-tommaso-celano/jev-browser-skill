@@ -4,13 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { createMockTypeSafe } from "./mock-typesafe.mjs";
 import { createSite } from "../fixtures/server.mjs";
 import { loadConfig } from "../../skills/jev-browser/lib/config.mjs";
 import { findChromeExecutable } from "../../skills/jev-browser/lib/backends/chrome.mjs";
 
 const run = promisify(execFile);
-export const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const BIN = path.join(ROOT, "skills", "jev-browser", "bin", "jev-browser.mjs");
 export const ARTIFACTS = path.join(ROOT, "tests", ".artifacts");
 

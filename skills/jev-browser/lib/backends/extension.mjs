@@ -6,7 +6,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_BRIDGE_PORT, getBridge } from "../bridge.mjs";
+import { dialogObservation, mergeFrames } from "../observe.mjs";
 import { ensureDir, expandHome, runId as makeRunId } from "../util.mjs";
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_CHOICES = 254;
+const MIME_TYPES = { ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".svg": "image/svg+xml", ".txt": "text/plain", ".csv": "text/csv", ".json": "application/json", ".xml": "application/xml", ".zip": "application/zip", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
 
 export class JevAbortedError extends Error {
   constructor(reason) {
@@ -22,11 +27,15 @@ export async function createExtensionDriver({ config, job, log = () => {}, bridg
   if (!b.connected) log("waiting for the Jev Bridge extension to connect…");
   const peer = await b.waitForExtension(ext.connectTimeoutMs ?? 35_000);
   log(`Jev Bridge extension v${peer.version ?? "?"} connected`);
+  if (/^0\.[12]\./.test(peer.version ?? "")) {
+    throw Object.assign(new Error(`the Jev Bridge extension in Chrome is the old v${peer.version}: open chrome://extensions and press Reload on Jev Bridge (edge://extensions in Edge)`), { code: "EBRIDGE_OLD_EXTENSION" });
+  }
   return new ExtensionDriver({ config, job, log, bridge: b });
 }
 
 export class ExtensionDriver {
   name = "extension";
+  capabilities = { hover: true, upload: true, drag: true, keys: true, moreElements: true, pages: true };
 
   constructor({ config, job, log, bridge }) {
     this.config = config;
@@ -37,7 +46,15 @@ export class ExtensionDriver {
     this.tabId = null;
     this.createdByJev = false;
     this.aborted = null;
+    this.openedTabs = [];
+    this.scrollFrameId = 0;
     this.onEvent = (event) => {
+      if (event.event === "tab" && event.runId === this.leaseId) {
+        this.tabId = event.tabId;
+        if (event.closed) this.openedTabs = this.openedTabs.filter((id) => id !== event.closed);
+        else this.openedTabs.push(event.tabId);
+        this.log(event.closed ? `tab ${event.closed} closed, back in tab ${event.tabId}` : `following new tab ${event.tabId}`);
+      }
       if (event.event === "abort" && event.runId === this.leaseId && !this.aborted) {
         this.aborted = event.reason ?? "the lease ended";
         this.log(`lease ended by the extension: ${this.aborted}`);
@@ -60,10 +77,14 @@ export class ExtensionDriver {
   async start({ url } = {}) {
     const tabId = this.job.tabId ?? null;
     if (tabId === null && !url) throw new Error("the extension backend needs a start URL (url) or an existing tab (tab_id)");
-    const claimed = await this.bridge.call("claimTab", { runId: this.leaseId, tabId, url, active: this.job.activateTab ?? true }, this.config.loadTimeoutMs + 10_000);
+    this.claiming = true;
+    const claimed = await this.bridge.call("claimTab", { runId: this.leaseId, tabId, url, active: this.job.activateTab ?? true, trustedInput: this.config.extension?.trustedInput !== false }, this.config.loadTimeoutMs + 10_000);
     this.tabId = claimed.tabId;
     this.createdByJev = claimed.createdByJev;
     this.log(`${claimed.createdByJev ? "opened" : "leased"} tab ${claimed.tabId} (${claimed.url})`);
+    if (claimed.inputNote) this.log(`real input is not available, using synthetic events: ${claimed.inputNote}`);
+    this.borrowedTabId = claimed.createdByJev ? null : claimed.tabId;
+    await this.settle();
   }
 
   async navigate(url) {
@@ -72,7 +93,15 @@ export class ExtensionDriver {
   }
 
   async observe(extra = {}) {
-    return this.#call("observe", { opts: { ...this.config.observation, ...extra } });
+    const { offset = 0, ...rest } = extra;
+    const opts = { ...this.config.observation, ...rest };
+    const maxCandidates = Math.min(MAX_CHOICES, this.config.extension?.maxCandidates ?? opts.maxCandidates);
+    const seen = await this.#call("observe", { opts: { ...opts, maxCandidates: offset + maxCandidates } });
+    if (seen.javascriptDialog) return dialogObservation(seen);
+    if (!seen.frames) return seen;
+    const merged = mergeFrames(seen.frames, { ...opts, maxCandidates, offset });
+    this.scrollFrameId = merged.scrollFrameId;
+    return merged;
   }
 
   async click(id) {
@@ -89,7 +118,32 @@ export class ExtensionDriver {
   }
 
   async scroll(direction) {
-    await this.#call("scroll", { direction });
+    await this.#call("scroll", { direction, frameId: this.scrollFrameId });
+  }
+
+  async hover(id) {
+    await this.#call("hover", { id });
+  }
+
+  async pressKey(key) {
+    await this.#call("pressKey", { key, timeoutMs: this.config.loadTimeoutMs }, this.config.loadTimeoutMs + 5000);
+  }
+
+  /** Search Business Central for a page by name; the results are listed on the next observation. */
+  async tellMe(text) {
+    await this.#call("tellMe", { text });
+  }
+
+  async drag(id, targetId) {
+    await this.#call("drag", { id, targetId });
+  }
+
+  async upload(id, file) {
+    const { size } = await fs.stat(file);
+    if (size > MAX_UPLOAD_BYTES) throw new Error(`${path.basename(file)} is larger than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`);
+    const base64 = (await fs.readFile(file)).toString("base64");
+    const type = MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+    await this.#call("upload", { id, files: [{ name: path.basename(file), type, base64 }] }, 60_000);
   }
 
   async back() {
@@ -127,7 +181,7 @@ export class ExtensionDriver {
    */
   async finish({ success, keep } = {}) {
     this.bridge.off("event", this.onEvent);
-    if (this.tabId === null) return;
+    if (!this.claiming) return;
     const keepTab = keep ?? (success ? this.config.extension?.keepOnSuccess !== false : this.config.extension?.keepOnFailure !== false);
     try {
       await this.bridge.call("releaseTab", { runId: this.leaseId, tabId: this.tabId, keep: keepTab }, 10_000);
@@ -137,6 +191,6 @@ export class ExtensionDriver {
   }
 
   describe() {
-    return { backend: "extension", tabId: this.tabId, borrowedTab: this.tabId !== null && !this.createdByJev, aborted: this.aborted };
+    return { backend: "extension", tabId: this.tabId, borrowedTab: this.tabId !== null && !this.createdByJev, ...(this.openedTabs.length ? { borrowedTabId: this.borrowedTabId, openedTabs: this.openedTabs } : {}), aborted: this.aborted };
   }
 }

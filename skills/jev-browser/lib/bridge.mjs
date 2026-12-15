@@ -3,17 +3,19 @@
 // knows the pairing token, and then executes the commands the extension backend sends.
 //
 // Security model: loopback only, Origin must be a chrome-extension:// URL (a web page cannot open
-// the socket as an extension), and the first message must carry the pairing token stored with
-// mode 0600 in the user's config directory.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// the socket as an extension), and both sides prove with an HMAC over fresh nonces and the port that
+// they know the pairing token stored with mode 0600 in the user's config directory.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-export const BRIDGE_PROTOCOL = 1;
+export const BRIDGE_PROTOCOL = 2;
 export const DEFAULT_BRIDGE_PORT = 47615;
+/** Each jev-browser process takes the first free port of this range; the extension connects to all. */
+export const BRIDGE_PORT_SPAN = 5;
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 export function bridgeTokenPath(home = os.homedir()) {
@@ -32,6 +34,14 @@ export async function ensureBridgeToken(file = bridgeTokenPath()) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `${token}\n`, { mode: 0o600 });
   return token;
+}
+
+/**
+ * Proof that `role` ("bridge" or "extension") knows the token. The port is part of it, so a process
+ * on another port cannot relay the handshake of a real bridge.
+ */
+export function bridgeProof(token, role, port, extensionNonce, bridgeNonce) {
+  return createHmac("sha256", token).update([role, port, extensionNonce, bridgeNonce].join("|")).digest("hex");
 }
 
 /** Encode one unmasked server-to-client frame (FIN set). */
@@ -153,7 +163,7 @@ export class JevBridge extends EventEmitter {
       const onError = (error) => {
         this.server.off("listening", onListening);
         if (error.code === "EADDRINUSE") {
-          reject(Object.assign(new Error(`port ${this.port} is in use: another jev-browser process (e.g. the MCP server in another app) already owns the extension bridge. Stop it, or set extension.port to a different port in both the config and the extension options.`), { code: "EBRIDGE_PORT_IN_USE" }));
+          reject(Object.assign(new Error(`port ${this.port} is in use: another process already listens there.`), { code: "EBRIDGE_PORT_IN_USE" }));
         } else reject(error);
       };
       const onListening = () => {
@@ -185,6 +195,8 @@ export class JevBridge extends EventEmitter {
     socket.unref();
 
     let authenticated = false;
+    let hello = null;
+    const nonce = randomBytes(24).toString("hex");
     const helloTimer = setTimeout(() => socket.destroy(), 5000);
     helloTimer.unref();
     const send = (obj) => socket.write(encodeFrame(JSON.stringify(obj)));
@@ -199,20 +211,27 @@ export class JevBridge extends EventEmitter {
         return;
       }
       if (!authenticated) {
-        if (message.type !== "hello" || !safeEqual(message.token, this.token)) {
+        if (!hello) {
+          if (message.type !== "hello") return socket.destroy();
+          if (message.protocol !== BRIDGE_PROTOCOL || !message.nonce) {
+            this.log(`extension rejected: protocol ${message.protocol}; reload Jev Bridge in chrome://extensions`);
+            send({ type: "rejected", reason: `protocol ${message.protocol} != ${BRIDGE_PROTOCOL}; update the extension or the skill` });
+            socket.end();
+            return;
+          }
+          hello = message;
+          send({ type: "challenge", nonce, proof: bridgeProof(this.token, "bridge", this.port, hello.nonce, nonce) });
+          return;
+        }
+        if (message.type !== "auth" || !safeEqual(message.proof, bridgeProof(this.token, "extension", this.port, hello.nonce, nonce))) {
           this.log("extension rejected: wrong or missing pairing token");
           send({ type: "rejected", reason: "bad-token" });
-          socket.end(encodeFrame(Buffer.from([0x0f, 0xa1]), 0x8)); // close code 4001
+          socket.end(encodeFrame(Buffer.from([0x0f, 0xa1]), 0x8));
           return;
         }
         clearTimeout(helloTimer);
         authenticated = true;
-        if (message.protocol !== BRIDGE_PROTOCOL) {
-          send({ type: "rejected", reason: `protocol ${message.protocol} != ${BRIDGE_PROTOCOL}; update the extension or the skill` });
-          socket.end();
-          return;
-        }
-        this.#adopt(socket, { version: message.version ?? null, extensionId: origin.slice("chrome-extension://".length), userAgent: message.userAgent ?? null });
+        this.#adopt(socket, { version: hello.version ?? null, extensionId: origin.slice("chrome-extension://".length), userAgent: hello.userAgent ?? null });
         send({ type: "welcome", protocol: BRIDGE_PROTOCOL });
         return;
       }
@@ -329,9 +348,15 @@ export async function getBridge({ port = DEFAULT_BRIDGE_PORT, tokenFile, log = (
   if (!bridges.has(key)) {
     const promise = (async () => {
       const token = await ensureBridgeToken(tokenFile);
-      const bridge = new JevBridge({ port, token, log });
-      await bridge.listen();
-      return bridge;
+      for (let offset = 0; offset < BRIDGE_PORT_SPAN; offset += 1) {
+        const bridge = new JevBridge({ port: port + offset, token, log });
+        try {
+          return await bridge.listen();
+        } catch (error) {
+          if (error.code !== "EBRIDGE_PORT_IN_USE") throw error;
+        }
+      }
+      throw Object.assign(new Error(`ports ${port}-${port + BRIDGE_PORT_SPAN - 1} are all in use: ${BRIDGE_PORT_SPAN} jev-browser processes already own an extension bridge. Stop one of them.`), { code: "EBRIDGE_PORT_IN_USE" });
     })();
     bridges.set(key, promise);
     promise.catch(() => bridges.delete(key));

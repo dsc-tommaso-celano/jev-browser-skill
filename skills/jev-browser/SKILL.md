@@ -16,7 +16,7 @@ description: >
   (`jev-browser tier list`). Triggers: "browse", "open the site and …", "use the
   browser to …", "jev browser", "computer use", "自动操作浏览器", "用浏览器完成".
 metadata:
-  version: "0.2.0"
+  version: "0.4.0"
   requires: "Node 22+, TYPESAFE_API_KEY, ego lite (default) or Chrome or Safari or the Jev Bridge extension"
 ---
 
@@ -117,8 +117,7 @@ element is listed before spending steps; raise `observation.maxCandidates`
 
 With `--backend extension` (MCP: `backend: "extension"`) Jev drives a tab of the
 user's own Chrome through the **Jev Bridge** extension (`extension/` in the repo).
-It does not use the DevTools protocol, so it does not compete with Claude in
-Chrome. The extension leases one tab per run: the tab shows "Jev is driving this
+It can share a tab with Claude in Chrome. The extension leases one tab per run: the tab shows "Jev is driving this
 tab" with a Stop button, and any real input in it (the user, or Claude in
 Chrome) ends the lease at once. One-time setup is in `extension/README.md`.
 
@@ -130,14 +129,16 @@ When you (Claude) have both Claude in Chrome and `jev_browse`, split the work:
 3. Give **mechanical** subgoals to `jev_browse` with `backend: "extension"`,
    `tab_id: <that id>`, `escalate_below: 0.5`, a small `max_steps` (5–10) and
    every value to type in `inputs` / `secrets`. Examples: navigate a menu,
-   search for a known term, fill a form with known values, click through a flow.
+   search for a known term, fill a form or an editable grid with known values,
+   click through a flow, attach a file listed in `files`. Iframes, new tabs,
+   hover menus and drag and drop are handled.
 4. Do it yourself with Claude in Chrome when the step needs judgment: comparing
    options, choosing "the best/cheapest", writing free text, reading a table to
-   decide, file uploads, iframes, hover menus, new tabs, canvas apps.
+   decide, canvas apps.
 5. Read the result and act on `status`:
    - `success`: verify with Claude in Chrome (`read_page`/`get_page_text`) before
      the next subgoal; the tab is `resume.tabId`.
-   - `needs_claude`: Jev was unsure. `suggestions` lists what it was weighing;
+   - `needs_claude`: Jev was unsure, or the page refused a value (`pageErrors`). `suggestions` lists what it was weighing;
      take that step yourself in the same tab, then hand the next mechanical
      subgoal back to Jev.
    - `stuck`, `max_steps`: take over the subgoal in the same tab.
@@ -148,6 +149,27 @@ When you (Claude) have both Claude in Chrome and `jev_browse`, split the work:
 
 A tab passed with `tab_id` is never closed by Jev. A tab Jev opened itself goes
 into a "Jev" tab group.
+
+## Business Central
+
+With the extension backend Jev works in Dynamics 365 Business Central the way its page scripting
+does: it waits for the client to be idle, works only on the page on top, and addresses cells by
+column and line.
+
+- **Start anywhere** in the right environment and company. Jev opens standard pages by number, and
+  new empty documents, with `open_page`. For any other page put its name in `inputs.page`; Jev
+  looks it up with Tell Me. A URL with `?page=<number>` works too.
+- **Values** go in `inputs` with clear names, for example `customer_no`, `line1_item_no`,
+  `line1_quantity`, `line2_item_no`. Columns that are scrolled out of view can be filled.
+- **Refused values**: Jev reads the error on the field, tries another fitting input, and never
+  retypes the refused one. If nothing fits, the run ends with `needs_claude`; `reason` and
+  `pageErrors` hold the message. Correct the value and start again in the same tab.
+- **Name inputs after the fields** (`phone_no`, `post_code`, `vat_registration_no`). Such a value can only
+  go into the field with that name. Other names still work, but cost one more question each.
+- Jev does not see the Auto paste and Copilot suggestion buttons unless the goal mentions them, so the
+  user's clipboard stays out of the run.
+- One run starts at most one new record, and does not go back once it has. Use one run per record.
+- Post, release, send, print and delete buttons are only clicked when the goal asks for it.
 
 ## Raw Jev judgments (not browser-specific)
 

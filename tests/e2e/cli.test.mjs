@@ -11,7 +11,7 @@ const available = await hasChrome();
 test("CLI: run / observe / judge / pick / doctor / config round-trip (chrome headless)", { skip: available ? false : "Chrome not installed" }, async (t) => {
   const ctx = await createContext({ backend: "chrome", headless: true });
   t.after(() => ctx.close());
-  const env = { ...ctx.env, HOME: ctx.home, JEV_BROWSER_CONFIG: `${ctx.home}/project.json` };
+  const env = { ...ctx.env, HOME: ctx.home, USERPROFILE: ctx.home, JEV_BROWSER_CONFIG: `${ctx.home}/project.json` };
   const { writeFile } = await import("node:fs/promises");
   await writeFile(env.JEV_BROWSER_CONFIG, JSON.stringify({ chrome: { userDataDir: `${ctx.home}/profile`, keepOnSuccess: false, headless: true }, settleMs: 250 }));
 

@@ -4,13 +4,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { FrameParser, JevBridge, encodeFrame, ensureBridgeToken } from "../../skills/jev-browser/lib/bridge.mjs";
+import { BRIDGE_PROTOCOL, FrameParser, JevBridge, bridgeProof, encodeFrame, ensureBridgeToken } from "../../skills/jev-browser/lib/bridge.mjs";
 import { ExtensionDriver, JevAbortedError } from "../../skills/jev-browser/lib/backends/extension.mjs";
 import { runGoal, STATUS } from "../../skills/jev-browser/lib/controller.mjs";
 import { DEFAULTS, loadConfig } from "../../skills/jev-browser/lib/config.mjs";
 import { TypeSafeClient } from "../../skills/jev-browser/lib/typesafe.mjs";
 import { enumeratorFile } from "../../scripts/build-extension.mjs";
+import { NEW_RECORDS, PAGES, inputsForField, inputsOnPage, invitesForeignValues, namedPage, needsExplicitGoal, pageChoices, pageUrl } from "../../skills/jev-browser/lib/business-central.mjs";
 import { sampleObs } from "../helpers/sample.mjs";
+import { dialogObservation, mergeFrames } from "../../skills/jev-browser/lib/observe.mjs";
+import { chooseAction } from "../../skills/jev-browser/lib/controller.mjs";
+import { buildStepQuestions, interpretAnswers } from "../../skills/jev-browser/lib/questions.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const EXT_ORIGIN = `chrome-extension://${"a".repeat(32)}`;
@@ -37,11 +41,12 @@ class FakeExtension {
       this.ws.onerror = () => reject(new Error("connect failed"));
     });
     this.ws.onmessage = (event) => this.#onMessage(JSON.parse(event.data));
-    this.ws.send(JSON.stringify({ type: "hello", protocol: 1, token: this.token, version: "test" }));
+    this.ws.send(JSON.stringify({ type: "hello", protocol: BRIDGE_PROTOCOL, nonce: "fake-nonce", version: "test" }));
   }
 
   async #onMessage(message) {
     this.messages.push(message);
+    if (message.type === "challenge") this.ws.send(JSON.stringify({ type: "auth", proof: bridgeProof(this.token, "extension", this.port, "fake-nonce", message.nonce) }));
     if (message.type !== "call") return;
     this.calls.push(message.cmd);
     try {
@@ -151,7 +156,7 @@ const site = () => ({
 
 test("extension/enumerator.js is generated from lib/observe.mjs (run scripts/build-extension.mjs)", async () => {
   const onDisk = await fs.readFile(path.join(ROOT, "extension", "enumerator.js"), "utf8");
-  assert.equal(onDisk, enumeratorFile());
+  assert.equal(onDisk.replaceAll("\r\n", "\n"), enumeratorFile().replaceAll("\r\n", "\n"));
 });
 
 test("frames round-trip through the parser at every length class, masked and fragmented", () => {
@@ -324,4 +329,102 @@ test("config accepts the extension backend and validates escalateBelow", async (
   assert.equal(config.extension.port, 50001);
   assert.equal(config.thresholds.escalateBelow, 0);
   await assert.rejects(loadConfig({ flags: { thresholds: { escalateBelow: 1.5 } }, env: {}, home, cwd: home }), /escalateBelow/);
+});
+
+test("frames merge into one observation with routable ids, shared text and the scrolling frame", () => {
+  const button = (id, name, extra = {}) => ({ id, role: "button", name, inViewport: true, top: 0, clickable: true, ...extra });
+  const still = { y: 0, max: 0, atTop: true, atBottom: true };
+  const merged = mergeFrames(
+    [
+      { frameId: 0, observation: sampleObs({ text: "Shell", elements: [button("e1", "Help")], scroll: still, totalElements: 1 }) },
+      { frameId: 7, observation: sampleObs({ url: "http://y/", text: "Orders", dialog: "Pick a customer", elements: [button("e1", "New", { keywordHits: 2 }), button("e2", "Delete")], totalElements: 5 }) },
+    ],
+    { maxCandidates: 2 },
+  );
+  assert.equal(merged.url, "http://x/products");
+  assert.deepEqual(merged.elements.map((e) => e.id), ["f7_e1", "e1"]);
+  assert.equal(merged.omittedElements, 4);
+  assert.equal(merged.scrollFrameId, 7);
+  assert.equal(merged.dialog, "Pick a customer");
+  assert.match(merged.text, /Shell/);
+  assert.match(merged.text, /Orders/);
+});
+
+test("new actions are offered only when the driver and the page support them", () => {
+  const obs = sampleObs({
+    omittedElements: 3,
+    elements: [
+      { id: "e1", role: "button", name: "Menu", clickable: true, hoverable: true, inViewport: true },
+      { id: "e2", role: "file", name: "Invoice", inViewport: true },
+      { id: "e3", role: "clickable", name: "Card", draggable: true, clickable: true, inViewport: true },
+      { id: "e4", role: "clickable", name: "Done", droppable: true, clickable: true, inViewport: true },
+      { id: "e5", role: "textbox", name: "No.", editable: true, focused: true, inViewport: true },
+    ],
+  });
+  const extra = ["hover", "press_key", "upload", "drag", "show_more_elements"];
+  const allowed = (options) => buildStepQuestions({ obs, goal: "g", ...options }).meta.allowedActions;
+  assert.deepEqual(extra.filter((a) => allowed({}).includes(a)), []);
+  const capabilities = { hover: true, upload: true, drag: true, keys: true, moreElements: true };
+  assert.deepEqual(extra.filter((a) => allowed({ capabilities }).includes(a)), extra.filter((a) => a !== "upload"));
+  const { meta } = buildStepQuestions({ obs, goal: "g", capabilities, files: { invoice: "a.pdf" } });
+  const ranked = (...pairs) => ({ ranked: pairs, probabilities: Object.fromEntries(pairs) });
+  const pick = (action, answers) =>
+    chooseAction({ decision: interpretAnswers({ action: ranked([action, 0.9]), ...answers }, meta), obs, meta, blocked: new Set(), hash: "h", allInputs: {}, thr: DEFAULTS.thresholds });
+  assert.equal(pick("upload", { upload_target: ranked(["e2", 0.9], ["none", 0.1]), upload_file: ranked(["invoice", 0.9], ["none", 0.1]) }).fileKey, "invoice");
+  assert.equal(pick("drag", { drag_source: ranked(["e3", 0.9]), drag_target: ranked(["e4", 0.9]) }).targetId, "e4");
+  assert.equal(pick("press_key", { key: ranked(["Tab", 0.9]) }).name, "Tab");
+  assert.equal(pick("hover", { hover_target: ranked(["none", 0.9], ["e1", 0.1]) }), null);
+});
+
+test("a JavaScript dialog is presented as a page with its buttons", () => {
+  const seen = { url: "http://x/", title: "T", okId: "ok", cancelId: "no" };
+  assert.deepEqual(dialogObservation({ ...seen, javascriptDialog: { type: "confirm", message: "Sure?" } }).elements.map((e) => e.id), ["ok", "no"]);
+  assert.deepEqual(dialogObservation({ ...seen, javascriptDialog: { type: "alert", message: "Hi" } }).elements.map((e) => e.id), ["ok"]);
+});
+
+test("Business Central pages open by number in the same environment and company", () => {
+  const url = "https://businesscentral.dynamics.com/sandbox?company=My%20Company&page=9305&dc=0&bookmark=abc&filter=x";
+  assert.equal(pageUrl(url, "new_42"), "https://businesscentral.dynamics.com/sandbox?company=My%20Company&page=42&mode=Create");
+  assert.equal(pageUrl(url, "page_22"), "https://businesscentral.dynamics.com/sandbox?company=My%20Company&page=22");
+  const fields = ["Customer No.", "Post Code", "Phone No."].map((name) => ({ name, role: "textbox" }));
+  const inputKeys = ["post_code", "fallback_customer_no", "customer_no"];
+  assert.deepEqual(inputsForField({ el: fields[2], fields, inputKeys }), ["fallback_customer_no"]);
+  assert.deepEqual(inputsForField({ el: fields[0], fields, inputKeys }), ["customer_no"]);
+  assert.deepEqual(inputsForField({ el: fields[0], fields, inputKeys, refused: (key) => key === "customer_no" }), ["fallback_customer_no"]);
+  assert.equal(invitesForeignValues({ role: "button", name: "Auto paste ready" }, "Create a customer"), true);
+  assert.equal(invitesForeignValues({ role: "button", name: "Keep all (1)" }, "Create a customer"), true);
+  assert.equal(invitesForeignValues({ role: "button", name: "Keep all (1)" }, "Accept the Copilot suggestions"), false);
+  const filled = [{ name: "Post Code", role: "textbox", editable: true, value: "40121" }, { name: "Phone No.", role: "textbox", editable: true, value: "40121" }];
+  assert.deepEqual(inputsOnPage(filled, { post_code: "40121", phone_no: "051" }), ["post_code"]);
+  const choices = pageChoices({ url, inputs: { customer_no: "1" } });
+  assert.equal("page_9305" in choices, false);
+  assert.ok("page_22" in choices && "new_42" in choices);
+  assert.deepEqual(Object.keys(pageChoices({ url, inputs: { page: "Shopify Customers", pin_page: "secret" }, secretKeys: ["pin_page"] })), ["search_page"]);
+  assert.deepEqual(Object.keys(pageChoices({ url, inputs: { page: "purchase orders" } })), ["page_9307"]);
+  const named = (page, at = url, title = "Customers (TEST)") => namedPage({ url: at, title, inputs: { page }, secretKeys: [] })?.target ?? null;
+  assert.equal(named("Shopify Customers"), "search_page");
+  assert.equal(named("Customers", url, "Sales Orders (TEST)"), "page_22");
+  assert.equal(named("Sales Orders"), null);
+  assert.equal(named("Shopify Customers", url, "Shopify Customers (TEST)"), null);
+  assert.ok(Object.keys(PAGES).length + Object.keys(NEW_RECORDS).length < 200);
+});
+
+test("posting, releasing and deleting need a goal that asks for it", () => {
+  const button = (name) => ({ role: "button", name });
+  for (const name of ["Post...", "Post", "Release", "Delete", "Send", "Print...", "Registra", "Elimina"]) assert.equal(needsExplicitGoal(button(name), "Create a sales order with one line"), true, name);
+  for (const name of ["Posted Sales Invoices", "Post Code", "New", "Released Production Orders"]) assert.equal(needsExplicitGoal(button(name), "Create a sales order"), false, name);
+  assert.equal(needsExplicitGoal(button("Post..."), "Post the sales order"), false);
+  assert.equal(needsExplicitGoal(button("Delete Line"), "Remove the second line"), false);
+  assert.equal(needsExplicitGoal({ role: "textbox", name: "Post" }, "Create a sales order"), false);
+});
+
+test("Business Central: with nothing left to type Jev's stop wins, and a started record is never left or repeated", () => {
+  const button = (id, name) => ({ id, role: "button", name, clickable: true, inViewport: true });
+  const obs = { ...sampleObs({ elements: [button("e1", "Create a new entry."), button("e2", "New"), button("e3", "Crea una nuova voce.")] }), app: "business-central" };
+  const meta = { allowedActions: ["type", "stop", "click", "go_back"], urlInputKeys: [] };
+  const base = { typeTargets: [["e9", 0.1]], typeNone: 0.9, typeValues: [["name", 0.8]], typeValueNone: 0.2, clickTargets: [["e1", 0.5], ["e2", 0.3], ["e3", 0.2]], clickNone: 0.1, selectTargets: [], navigateTargets: [], progress: null };
+  const choose = (actions, more = {}) => chooseAction({ decision: { ...base, actions }, obs, meta, blocked: new Set(), hash: "h", allInputs: { name: "x" }, thr: DEFAULTS.thresholds, recordStarted: true, ...more });
+  assert.equal(choose([["type", 0.53], ["stop", 0.4], ["click", 0.04], ["go_back", 0.03]]).kind, "stop");
+  assert.equal(choose([["click", 0.6], ["go_back", 0.3]]), null);
+  assert.equal(choose([["click", 0.6], ["go_back", 0.3]], { recordStarted: false }).id, "e1");
 });

@@ -7,13 +7,14 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { loadConfig } from "../../skills/jev-browser/lib/config.mjs";
 import { describeTier, fetchModels, formatTierStatus, probeEndpoint, tierRows } from "../../skills/jev-browser/lib/tiers.mjs";
 import { WebUiError, assertLoopbackHost, createWebUiServer, listenWebUi, modelRoot, parsePort, requireModelId, resolveModelPath } from "../../skills/jev-browser/lib/webui.mjs";
 import { createMockTypeSafe } from "../helpers/mock-typesafe.mjs";
 
-const SKILL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..", "skills", "jev-browser");
+const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "skills", "jev-browser");
 const KEY = "sk-webui-test-0f3a9c2b7d1e4a5f";
 const DEAD_ENDPOINT = "http://127.0.0.1:9/";
 
@@ -48,7 +49,7 @@ async function startUi({ home, env, ...options } = {}) {
   const ui = createWebUiServer({
     skillDir: SKILL_DIR,
     home,
-    env: env ?? { HOME: home, PATH: process.env.PATH },
+    env: env ?? { HOME: home, USERPROFILE: home, PATH: process.env.PATH },
     cwd: home,
     spawn: stubSpawn(calls),
     log: () => {},
@@ -156,7 +157,7 @@ test("POST /api/config writes the user config through lib/config.mjs and never e
       assert.equal(calls.length, 0, "a config write must not spawn anything");
 
       // Read it back through the module the CLI uses — the file, not the route's own memory.
-      const { config } = await loadConfig({ home, env: { HOME: home, PATH: process.env.PATH }, cwd: home });
+      const { config } = await loadConfig({ home, env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH }, cwd: home });
       assert.equal(config.apiKey, KEY);
       assert.equal(config.baseUrl, "http://127.0.0.1:8092");
       assert.equal(config.thresholds.profile, "kev");
@@ -167,7 +168,7 @@ test("POST /api/config writes the user config through lib/config.mjs and never e
 
       const unset = await post(base, "/api/config/unset", { key: "thresholds.profile" });
       assert.equal(unset.status, 200);
-      const after = await loadConfig({ home, env: { HOME: home, PATH: process.env.PATH }, cwd: home });
+      const after = await loadConfig({ home, env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH }, cwd: home });
       assert.equal(after.config.thresholds.profile, "auto");
       assert.equal(after.config.maxSteps, 7, "unset touches one key only");
 
@@ -325,7 +326,7 @@ test("the log pane streams a child's output from a cursor", async () => {
 
 test("`use this tier` prints the CLI text and writes only when asked to", async () => {
   const home = await tempHome();
-  const env = { HOME: home, PATH: process.env.PATH };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH };
   try {
     await withUi(home, async ({ base, calls }) => {
       const shown = await (await get(base, "/api/tiers/use?tier=kev")).json();
@@ -385,7 +386,7 @@ test("the tier panel is the CLI's own resolution, not a copy", async () => {
     // A clean home: no config, no key, no environment — hosted Jev, exactly as `tier status` says.
     const clean = await tempHome();
     await withUi(clean, async ({ base }) => {
-      const { config } = await loadConfig({ home: clean, env: { HOME: clean, PATH: process.env.PATH }, cwd: clean });
+      const { config } = await loadConfig({ home: clean, env: { HOME: clean, USERPROFILE: clean, PATH: process.env.PATH }, cwd: clean });
       const models = await fetchModels({ config });
       const classification = await probeEndpoint({ config, models });
       const status = describeTier({ config, classification, skillDir: SKILL_DIR });
@@ -402,7 +403,7 @@ test("the tier panel is the CLI's own resolution, not a copy", async () => {
     // A loopback baseUrl with a key: the endpoint is classified live, and the same numbers come out.
     const home = await tempHome({ apiKey: KEY, baseUrl: mock.baseUrl });
     await withUi(home, async ({ base }) => {
-      const { config } = await loadConfig({ home, env: { HOME: home, PATH: process.env.PATH }, cwd: home });
+      const { config } = await loadConfig({ home, env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH }, cwd: home });
       const models = await fetchModels({ config });
       const classification = await probeEndpoint({ config, models });
       const status = describeTier({ config, classification, skillDir: SKILL_DIR });

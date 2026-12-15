@@ -36,6 +36,7 @@ run options:
   -u, --url           start URL (required unless --space-id resumes an ego task space)
   -i, --input k=v     value the agent may type (repeatable); quoted strings in the goal are added automatically
   -s, --secret k=v    like --input but hidden from the model (passwords)
+      --file k=path   extension: a local file the agent may upload (repeatable)
   -b, --backend       ego (default) | chrome | safari | extension (your Chrome via the Jev Bridge extension)
       --tab-id N      extension: lease this existing tab (e.g. Claude in Chrome's) instead of opening one
       --escalate-below P   stop with needs_claude when Jev's action confidence is below P (0 = never)
@@ -85,6 +86,7 @@ const OPTIONS = {
   url: { type: "string", short: "u" },
   input: { type: "string", short: "i", multiple: true },
   secret: { type: "string", short: "s", multiple: true },
+  file: { type: "string", multiple: true },
   backend: { type: "string", short: "b" },
   "max-steps": { type: "string" },
   "budget-usd": { type: "string" },
@@ -221,6 +223,7 @@ async function main(argv) {
         startUrl: values.url,
         inputs: toMap(values.input),
         secrets: toMap(values.secret),
+        files: toMap(values.file),
         spaceId: values["space-id"] ? Number(values["space-id"]) : undefined,
         pageLabel: values["page-label"],
         keep: values["no-keep"] ? false : values.keep ? true : undefined,

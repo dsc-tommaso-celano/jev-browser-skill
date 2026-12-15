@@ -3,12 +3,12 @@
 Lets `jev-browser` drive tabs in your own Chrome, next to Claude in Chrome, without the two
 stepping on each other.
 
-- **Separate channel.** Claude in Chrome drives tabs over the DevTools protocol. Jev Bridge never
-  uses `chrome.debugger`; it acts through `chrome.scripting`, so both extensions can be installed
-  and work on the same tab.
+- **Works on the same tab.** Jev Bridge reads pages with `chrome.scripting` and sends real mouse and
+  keyboard input with `chrome.debugger`. Chrome lets both extensions attach to one tab. While a run
+  is active Chrome shows its "started debugging this browser" bar; Cancel there also stops Jev.
 - **One owner at a time.** Jev must lease a tab before acting on it. A leased tab shows
   "Jev is driving this tab" with a **Stop** button and a JEV badge.
-- **Jev steps back.** Any real input in a leased tab (you, or Claude in Chrome's DevTools input)
+- **Jev steps back.** Any real input Jev did not send itself in a leased tab, in any frame (you, or Claude in Chrome's DevTools input)
   ends the lease immediately; the run returns `aborted` and the tab is left as it is.
 - **Hand-back.** Give Jev the tab Claude in Chrome is using (`tab_id`), and get the same tab back
   when the run ends. Jev never closes a tab it borrowed.
@@ -44,24 +44,37 @@ for Claude are in `skills/jev-browser/SKILL.md` ("Working next to Claude in Chro
 
 - The bridge listens on `127.0.0.1` only.
 - The connection must come from a `chrome-extension://` origin, so a web page cannot open it.
-- The first message must carry the pairing token (`~/.config/jev-browser/bridge-token`, mode 0600).
-  A wrong token is rejected and shown in the extension status.
+- Both sides prove that they know the pairing token (`~/.config/jev-browser/bridge-token`, mode
+  0600) before any command runs. The token is never sent, so another program listening on one of the
+  ports learns nothing. A mismatch is shown in the extension status.
 - Commands only work on a tab the same run has leased.
+- Only files named by the caller (`--file`, MCP `files`) can be uploaded.
+- The `debugger` permission is powerful. Jev attaches only to leased tabs and detaches when the run
+  ends. `extension.trustedInput: false` in the config turns it off (synthetic input only).
 - The extension can script every site (`<all_urls>`), like any automation extension. Disable it
   when you are not using it if that matters to you.
 
+## What it handles
+
+- Iframes of any origin and depth, and open shadow roots.
+- Real (trusted) clicks, typing and keys, with a synthetic fallback when the tab is in the background.
+- Links and scripts that open a new tab: Jev follows, and goes back to the opener.
+- Hover menus, file uploads (20 MB per file), HTML5 and pointer drag and drop within one frame.
+- Editable grids: cells are listed with their column and row, and values are committed with Tab.
+- Panes that scroll inside a page, modal dialogs, and JavaScript alert / confirm / prompt.
+- Business Central: waits for the client's idle signal, opens pages by number or with Tell Me, fills
+  grid columns that are scrolled away, reads field errors, and uses the Back arrow of the page.
+- Pages with more elements than one question can hold: Jev lists the next group.
+- Up to five jev-browser processes at once (ports 47615-47619).
+
 ## Limits
 
-- Input is synthetic (`isTrusted: false`). A site that ignores untrusted events needs Claude in
-  Chrome (or you) for that step.
 - Pages Chrome does not let extensions script are refused: `chrome://`, the Web Store, other
   extensions' pages.
-- Main frame only; links that open a new tab are not followed; no file uploads, drag and drop,
-  hover-only menus or canvas apps.
-- Screenshots only while the leased tab is the active tab of its window.
-- One bridge port per machine: if Claude Desktop and Claude Code both run the MCP server, only the
-  first one gets the extension. Give the other a different `extension.port` (and the extension
-  that port) or stop it.
+- Canvas apps: Jev reads text, not pixels. The run says so when it gets stuck on one.
+- Closed shadow roots cannot be read, and dragging from one frame to another is not supported.
+- A prompt dialog is answered with its default text.
+- A background tab gets synthetic input, which some sites ignore.
 
 ## Development
 

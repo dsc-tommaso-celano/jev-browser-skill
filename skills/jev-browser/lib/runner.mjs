@@ -121,6 +121,7 @@ export async function runWithDriver({ driver, config, job, log = () => {} }) {
     startUrl: job.startUrl,
     inputs: job.inputs ?? {},
     secrets: job.secrets ?? {},
+    files: job.files ?? {},
     log,
     screenshotPath: job.screenshotPath,
     stepScreenshotsDir: job.stepScreenshotsDir,

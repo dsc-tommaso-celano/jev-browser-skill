@@ -19,7 +19,7 @@ async function scratchHome() {
 }
 
 async function runDoctor({ home, baseUrl }) {
-  const env = { PATH: process.env.PATH, HOME: home, ...(baseUrl ? { TYPESAFE_BASE_URL: baseUrl } : {}) };
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ...(baseUrl ? { TYPESAFE_BASE_URL: baseUrl } : {}) };
   const { config, sources } = await loadConfig({ env, home, cwd: home });
   return doctor({ config, sources, home, skillDir: SKILL_DIR, live: false });
 }

@@ -27,7 +27,7 @@ test("MCP server over stdio answers jev_judge and jev_pick through a mock TypeSa
   const mock = createMockTypeSafe();
   await mock.listen();
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "jev-mcp-home-"));
-  const child = spawn(process.execPath, [BIN, "mcp"], { env: { ...process.env, HOME: home, TYPESAFE_API_KEY: "mock-key-1234567890", TYPESAFE_BASE_URL: mock.baseUrl }, cwd: home, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [BIN, "mcp"], { env: { ...process.env, HOME: home, USERPROFILE: home, TYPESAFE_API_KEY: "mock-key-1234567890", TYPESAFE_BASE_URL: mock.baseUrl }, cwd: home, stdio: ["pipe", "pipe", "pipe"] });
   t.after(async () => {
     if (child.exitCode === null) child.kill();
     await mock.close().catch(() => {});

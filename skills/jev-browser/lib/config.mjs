@@ -60,6 +60,8 @@ export const DEFAULTS = Object.freeze({
   extension: {
     port: 47615, // must match the port in the Jev Bridge extension options
     tokenFile: null, // default ~/.config/jev-browser/bridge-token (created on first use, 0600)
+    trustedInput: true,
+    maxCandidates: 240,
     connectTimeoutMs: 35_000, // how long a run waits for the extension to connect
     keepOnSuccess: true, // leave a tab Jev opened in place after a successful run
     keepOnFailure: true, // ...and after any other outcome (a borrowed tab is never closed)

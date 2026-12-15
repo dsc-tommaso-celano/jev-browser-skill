@@ -495,8 +495,10 @@ if reproducibility matters.
 
 ## Limitations
 
-- Same-origin iframes are not enumerated; clicks that open a new tab are not followed.
-- Canvas apps, drag and drop, file uploads and hover-only menus are not handled.
+- ego, chrome and safari backends: iframes are not enumerated, new tabs are not followed, and drag and
+  drop, file uploads and hover-only menus are not handled. The `extension` backend handles all of
+  these; what it cannot do is listed in `extension/README.md`.
+- Canvas apps are not handled: Jev reads text, not pixels.
 - Pages with more than `observation.maxCandidates` (100, API max 255) interactive elements
   are truncated; scrolling compensates.
 - Safari was implemented against the W3C WebDriver spec but not exercised on a machine with

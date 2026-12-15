@@ -16,7 +16,7 @@ export function targetDefinitions({ home = os.homedir(), skillDir = DEFAULT_SKIL
     process.platform === "darwin"
       ? path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
       : process.platform === "win32"
-        ? path.join(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json")
+        ? path.join((home === os.homedir() && process.env.APPDATA) || path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json")
         : path.join(home, ".config", "Claude", "claude_desktop_config.json");
   return [
     { id: "claude-code", kind: "skill-dir", label: "Claude Code personal skill", dest: path.join(home, ".claude", "skills", SKILL_NAME) },
