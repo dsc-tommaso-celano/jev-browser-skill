@@ -13,7 +13,11 @@
 - In Business Central, an input named after a field only goes into that field, any other value is checked
   against the field first, and Auto paste and Copilot suggestions are hidden unless the goal asks.
 - When another extension's frame makes the browser refuse real input, Jev types through the page.
-- In Business Central, post, release, send, print and delete need a goal that asks for them.
+- In Business Central, post, release, send, print and delete need a goal that asks for them. A field name
+  ("post code", "posting date", "email") or a refusal ("do not post it") does not count as asking.
+- Secrets and files never go into a frame of another site. For a sign-in form inside such a frame, start
+  the run on the frame's own address.
+- Secrets are hidden from Jev in every part of a page, including grid rows and columns.
 - Elements hidden in an inner scrolling pane are listed, and scrolled to when used.
 - Jev Bridge v0.3.4: press Reload on it in the browser's extensions page.
 

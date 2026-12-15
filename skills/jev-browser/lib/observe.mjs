@@ -495,6 +495,7 @@ export const ENUMERATOR_SOURCE = String.raw`
   }
   return {
     url: location.href,
+    origin: self.origin,
     title: clip(doc.title, 120),
     readyState: doc.readyState,
     viewport: { width: vw, height: vh },
@@ -514,16 +515,25 @@ export const ENUMERATOR_SOURCE = String.raw`
 })
 `.trim();
 
+const BUSINESS_CENTRAL_HOST = /^https:\/\/([a-z0-9-]+\.)*businesscentral\.dynamics\.com$/i;
+
+/** Origin of an observed document; "null" when it has none of its own, such as a sandboxed frame. */
+const originOf = ({ origin, url }) => origin ?? (URL.canParse(url) ? new URL(url).origin : "null");
+
 /**
  * Merge the per-frame observations of one tab into a single observation. Element ids of sub-frames
  * are prefixed with their frame ("f12_e3") so an action can be routed back to the right frame.
+ * Elements in a frame of another site carry its `frameOrigin`; secrets and files never go there, and
+ * such a frame cannot claim to be Business Central.
  */
 export function mergeFrames(frames, { maxCandidates = 100, offset = 0, maxTextChars = 3000, maxHeadings = 12 } = {}) {
   const top = frames.find((f) => f.frameId === 0)?.observation ?? frames[0].observation;
   const area = (f) => f.observation.viewport.width * f.observation.viewport.height;
   const bySize = [...frames].sort((a, b) => area(b) - area(a) || a.frameId - b.frameId);
+  const home = originOf(top);
+  const foreign = ({ observation }) => observation !== top && (originOf(observation) === "null" || originOf(observation) !== home);
   const elements = frames
-    .flatMap(({ frameId, observation }) => observation.elements.map((el) => (frameId === 0 ? el : { ...el, id: `f${frameId}_${el.id}` })))
+    .flatMap((frame) => frame.observation.elements.map((el) => (frame.frameId === 0 ? el : { ...el, id: `f${frame.frameId}_${el.id}`, ...(foreign(frame) ? { frameOrigin: originOf(frame.observation) } : {}) })))
     .map((el, index) => ({ el, index }))
     .sort((a, b) => (b.el.keywordHits ?? 0) - (a.el.keywordHits ?? 0) || Number(b.el.inViewport) - Number(a.el.inViewport) || a.index - b.index)
     .map(({ el }) => el);
@@ -538,7 +548,7 @@ export function mergeFrames(frames, { maxCandidates = 100, offset = 0, maxTextCh
     canvas: bySize.map((f) => f.observation.canvas).find(Boolean) ?? null,
     errors: bySize.flatMap((f) => f.observation.errors ?? []),
     notices: bySize.flatMap((f) => f.observation.notices ?? []).slice(0, 3),
-    app: bySize.map((f) => f.observation.app).find(Boolean) ?? null,
+    app: bySize.filter((f) => !foreign(f) || BUSINESS_CENTRAL_HOST.test(originOf(f.observation))).map((f) => f.observation.app).find(Boolean) ?? null,
     scroll: scrolling?.observation.scroll ?? top.scroll,
     scrollFrameId: scrolling?.frameId ?? 0,
     elements: listed,
@@ -603,7 +613,8 @@ export function enumeratorExpression(opts = {}) {
 export function describeElement(el) {
   const where = el.row ? ` in ${el.column ? `column '${el.column}', ` : ""}row ${el.row} (${el.rowLabel})` : "";
   const flags = [el.readOnly ? "read-only" : "", el.focused ? "focused" : "", el.draggable ? "draggable" : "", el.droppable ? "drop zone" : ""].filter(Boolean);
-  return `${describeControl(el)}${where}${flags.length ? ` [${flags.join(", ")}]` : ""}${el.error ? ` [ERROR: ${el.error}]` : ""}`;
+  const frame = el.frameOrigin ? ` in a frame from ${el.frameOrigin === "null" ? "an unknown site" : el.frameOrigin}` : "";
+  return `${describeControl(el)}${where}${frame}${flags.length ? ` [${flags.join(", ")}]` : ""}${el.error ? ` [ERROR: ${el.error}]` : ""}`;
 }
 
 function describeControl(el) {

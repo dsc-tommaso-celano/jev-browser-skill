@@ -489,6 +489,7 @@ globalThis.jevEnumerate = (function jevEnumerate(opts) {
   }
   return {
     url: location.href,
+    origin: self.origin,
     title: clip(doc.title, 120),
     readyState: doc.readyState,
     viewport: { width: vw, height: vh },

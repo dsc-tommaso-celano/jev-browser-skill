@@ -201,7 +201,7 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
         );
       }
 
-      const choosing = { decision, obs, meta, blocked: memory.blocked, tried: memory.tried, hash, allInputs, thr, goal, recordStarted: memory.recordStarted, never: new Set(memory.rejected.keys()) };
+      const choosing = { decision, obs, meta, blocked: memory.blocked, tried: memory.tried, hash, allInputs, secretKeys, thr, goal, recordStarted: memory.recordStarted, never: new Set(memory.rejected.keys()) };
       let chosen = named ? openPageAction(named.target, named.label) : chooseAction(choosing);
       if (named) memory.namedOpened = true;
       const unfit = new Set();
@@ -312,21 +312,34 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
   }
 }
 
+/** Parts of an observation that drive the browser and so must stay exactly as the page gave them. */
+const VERBATIM = new Set(["id", "url", "origin", "frameOrigin"]);
+
+/** Shortest start of a cut-off secret ("hunt…") that is still hidden. */
+const MIN_SECRET_PREFIX = 4;
+
 /** Never let a secret that was typed into the page travel back to the model or the journal. */
 export function sanitizeObservation(obs, secretValues = []) {
   const values = secretValues.filter((v) => typeof v === "string" && v.length >= 3);
   if (values.length === 0) return obs;
-  const scrub = (text) => (typeof text === "string" ? values.reduce((acc, v) => acc.split(v).join("[secret]"), text) : text);
-  return {
-    ...obs,
-    title: scrub(obs.title),
-    text: scrub(obs.text),
-    dialog: scrub(obs.dialog),
-    ...(obs.errors ? { errors: obs.errors.map((e) => ({ ...e, message: scrub(e.message) })) } : {}),
-    ...(obs.notices ? { notices: obs.notices.map(scrub) } : {}),
-    headings: (obs.headings ?? []).map((h) => ({ ...h, text: scrub(h.text) })),
-    elements: (obs.elements ?? []).map((el) => ({ ...el, name: scrub(el.name), value: scrub(el.value), placeholder: scrub(el.placeholder), ...(el.error ? { error: scrub(el.error) } : {}) })),
+  const hide = (text, secret) => {
+    let shown = text.split(secret).join("[secret]");
+    for (let length = secret.length - 1; length >= MIN_SECRET_PREFIX && shown.includes("…"); length -= 1) shown = shown.split(`${secret.slice(0, length)}…`).join("[secret]…");
+    return shown;
   };
+  const scrub = (part) => {
+    if (typeof part === "string") return values.reduce(hide, part);
+    if (Array.isArray(part)) return part.map(scrub);
+    if (!part || typeof part !== "object") return part;
+    return Object.fromEntries(
+      Object.entries(part).map(([key, value]) => {
+        if (VERBATIM.has(key)) return [key, value];
+        if (key === "options" && Array.isArray(value)) return [key, value.map((option) => ({ ...scrub(option), value: option.value }))];
+        return [key, scrub(value)];
+      }),
+    );
+  };
+  return scrub(obs);
 }
 
 function openPageAction(target, label) {
@@ -351,7 +364,7 @@ const refusedReason = (errors) => `the page refused a value and no other input f
  * Pick the first candidate action in model preference order that memory has not blocked,
  * preferring edges never tried from this state (so A→B→back→A does not repeat A→B forever).
  */
-export function chooseAction({ decision, obs, meta, blocked, tried = new Set(), hash, allInputs, thr, goal = "", recordStarted = false, never = new Set(), unfit = new Set(), excludeStop = false }) {
+export function chooseAction({ decision, obs, meta, blocked, tried = new Set(), hash, allInputs, secretKeys = [], thr, goal = "", recordStarted = false, never = new Set(), unfit = new Set(), excludeStop = false }) {
   const byId = new Map(obs.elements.map((el) => [el.id, el]));
   const candidates = [];
   const push = (c) => candidates.push(c);
@@ -384,7 +397,8 @@ export function chooseAction({ decision, obs, meta, blocked, tried = new Set(), 
           const el = byId.get(id);
           if (!el || unfit.has(id)) continue;
           const refused = (key) => never.has(`type:${elementFingerprint(el)}:${key}`);
-          const fitting = obs.app ? inputsForField({ el, fields, inputKeys: ranked, refused }) : ranked;
+          const allowed = el.frameOrigin ? ranked.filter((key) => !secretKeys.includes(key)) : ranked;
+          const fitting = obs.app ? inputsForField({ el, fields, inputKeys: allowed, refused }) : allowed;
           const certain = obs.app && fitting.some((key) => namesField(key, el));
           if (!certain && decision.typeValueNone > decision.typeValues[0][1]) continue;
           const rivals = obs.app && !certain ? fitting.filter((key) => !refused(key) && String(el.value ?? "") !== String(allInputs[key])) : null;
@@ -432,7 +446,7 @@ export function chooseAction({ decision, obs, meta, blocked, tried = new Set(), 
         for (const [id] of decision.uploadTargets ?? []) {
           const el = byId.get(id);
           for (const [fileKey] of decision.uploadFiles ?? []) {
-            if (el) push({ kind: "upload", id, fileKey, key: `upload:${elementFingerprint(el)}:${fileKey}`, label: `attached files.${fileKey} to ${describeElement(el)}` });
+            if (el && !el.frameOrigin) push({ kind: "upload", id, fileKey, key: `upload:${elementFingerprint(el)}:${fileKey}`, label: `attached files.${fileKey} to ${describeElement(el)}` });
           }
         }
         break;

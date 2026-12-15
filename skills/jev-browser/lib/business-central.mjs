@@ -133,18 +133,25 @@ export function pageUrl(url, choice) {
   return target.href.replaceAll("+", "%20");
 }
 
+const MUST_BE = "(?:must|should|needs? to|has to|have to) be ";
+const asks = (...forms) => new RegExp(`\\b(?:${forms.join("|")})(?![\\p{L}\\p{N}_])`, "iu");
+
 const GUARDED = Object.freeze([
-  { action: /^(post(?! code\b)|registra)(\b|\.)/i, asked: /\bpost(s|ed|ing)?\b|registr/i },
-  { action: /^(release|rilascia)\b/i, asked: /releas|rilasci/i },
-  { action: /^(delete|elimina|cancella)\b/i, asked: /delet|remov|elimin|cancell/i },
-  { action: /^(send|email|e-mail|invia)\b/i, asked: /\bsend|\bsent\b|mail|invi[ao]/i },
-  { action: /^(print|stampa)\b/i, asked: /print|stamp/i },
+  { action: /^(post(?! code\b)|registra)(\b|\.)/i, asked: asks("post(?:s|ing)?", `${MUST_BE}posted`, "registra(?:re|l[oaie]|rl[oaie])?") },
+  { action: /^(release|rilascia)\b/i, asked: asks("releas(?:e|es|ing)", `${MUST_BE}released`, "rilascia(?:re|l[oaie]|rl[oaie])?") },
+  { action: /^(delete|elimina|cancella)\b/i, asked: asks("(?:delet|remov)(?:e|es|ing)", `${MUST_BE}(?:deleted|removed)`, "(?:elimina|cancella)(?:re|l[oaie]|rl[oaie])?") },
+  { action: /^(send|email|e-mail|invia)\b/i, asked: asks("send(?:s|ing)?", `${MUST_BE}(?:sent|e-?mailed)`, "e-?mail (?:it|them|this|the (?:order|invoice|quote|document|credit memo|statement|reminder))", "invia(?:re|l[oaie]|rl[oaie])?") },
+  { action: /^(print|stampa)\b/i, asked: asks("print(?:s|ing)?", `${MUST_BE}printed`, "stampa(?:re|l[oaie]|rl[oaie])?") },
 ]);
+
+const NOT_WANTED = /\b(?:do not|don['’]?t|does not|must not|should not|never|without|not|non|senza)\b[^.,;:\n]*?(?=$|[.,;:\n]|\b(?:but|then|ma|poi)\b)/giu;
+const FIELD_WORDS = /\bpost(?:al)?[ _-]?(?:codes?|office|box)\b|\bposting[ _-](?!the\b|it\b|this\b|that\b|them\b|an?\b|sales\b|purchase\b)\w+|\b(?:release|delete|print|send)[ _-](?:date|status|code|type|no|number|statements?)\b/giu;
 
 /** True for a button that posts, releases, deletes, sends or prints when the goal never asks for it. */
 export function needsExplicitGoal(el, goal) {
   if (/^(textbox|select|checkbox|radio|file)$/.test(el.role)) return false;
-  return GUARDED.some(({ action, asked }) => action.test(el.name ?? "") && !asked.test(goal));
+  const requests = goal.replace(NOT_WANTED, " ").replace(FIELD_WORDS, " ");
+  return GUARDED.some(({ action, asked }) => action.test(el.name ?? "") && !asked.test(requests));
 }
 
 const CLIPBOARD_AND_COPILOT = /^(auto ?paste|paste\b|incolla|keep (all|the suggestion)|discard the suggestion|suggest a value|show details about the suggestion|open a summary of copilot|here.s what copilot|clipboard)/i;

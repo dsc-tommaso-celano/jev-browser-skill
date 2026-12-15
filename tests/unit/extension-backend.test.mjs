@@ -12,8 +12,8 @@ import { TypeSafeClient } from "../../skills/jev-browser/lib/typesafe.mjs";
 import { enumeratorFile } from "../../scripts/build-extension.mjs";
 import { NEW_RECORDS, PAGES, inputsForField, inputsOnPage, invitesForeignValues, namedPage, needsExplicitGoal, pageChoices, pageUrl } from "../../skills/jev-browser/lib/business-central.mjs";
 import { sampleObs } from "../helpers/sample.mjs";
-import { dialogObservation, mergeFrames } from "../../skills/jev-browser/lib/observe.mjs";
-import { chooseAction } from "../../skills/jev-browser/lib/controller.mjs";
+import { describeElement, dialogObservation, mergeFrames } from "../../skills/jev-browser/lib/observe.mjs";
+import { chooseAction, sanitizeObservation } from "../../skills/jev-browser/lib/controller.mjs";
 import { buildStepQuestions, interpretAnswers } from "../../skills/jev-browser/lib/questions.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -416,6 +416,70 @@ test("posting, releasing and deleting need a goal that asks for it", () => {
   assert.equal(needsExplicitGoal(button("Post..."), "Post the sales order"), false);
   assert.equal(needsExplicitGoal(button("Delete Line"), "Remove the second line"), false);
   assert.equal(needsExplicitGoal({ role: "textbox", name: "Post" }, "Create a sales order"), false);
+});
+
+test("a field name, a finished state or a refusal in the goal is not a request to post, send or print", () => {
+  const blocked = (name, goal) => needsExplicitGoal({ role: "button", name }, goal);
+  for (const goal of ["Create a customer with post code 40121", "Set the Posting Date to today", "Set the Gen. Bus. Posting Group", "Open the posted sales invoices", "Create the order but do not post it", "Create the order without posting it", "Crea l'ordine senza registrarlo", "Imposta la data di registrazione"]) assert.equal(blocked("Post...", goal), true, goal);
+  for (const goal of ["Create a customer with email info@example.com", "Fill in the email address", "Create the quote, never send it", "Find the invoice sent yesterday"]) assert.equal(blocked("Send", goal), true, goal);
+  assert.equal(blocked("Release", "Set the release date"), true);
+  assert.equal(blocked("Release", "List the released orders"), true);
+  assert.equal(blocked("Print...", "Create a customer for the blueprint shop"), true);
+  assert.equal(blocked("Post...", "Set the posting date, then post the order"), false);
+  assert.equal(blocked("Post...", "Do not print it, post it"), false);
+  assert.equal(blocked("Post...", "The invoice must be posted"), false);
+  assert.equal(blocked("Registra", "Crea l'ordine e registralo"), false);
+  assert.equal(blocked("Release", "Create the order and release it"), false);
+  assert.equal(blocked("Send", "Email the invoice to the customer"), false);
+  assert.equal(blocked("Invia", "Invialo al cliente"), false);
+});
+
+const frameOf = (frameId, url, element, extra = {}) => ({
+  frameId,
+  observation: { url, viewport: { width: 800, height: 600 }, scroll: { y: 0, max: 0 }, headings: [], text: "", elements: [{ id: "e1", inViewport: true, ...element }], ...extra },
+});
+
+test("secrets and files never go to a frame of another site", () => {
+  const field = { role: "textbox", name: "Password", inputType: "password", editable: true, value: "" };
+  const upload = { role: "file", name: "Attachment", value: "" };
+  const decision = { actions: [["type", 0.9], ["upload", 0.1]], typeTargets: [["f2_e1", 0.9]], typeValues: [["password", 0.9], ["email", 0.1]], typeNone: 0, typeValueNone: 0, submitAfterType: 0, uploadTargets: [["f3_e1", 1]], uploadFiles: [["doc", 1]] };
+  const chosen = (url, extra) => {
+    const obs = mergeFrames([frameOf(0, "https://shop.example/", { role: "button", name: "Home" }), frameOf(2, url, field, extra), frameOf(3, url, upload, extra)]);
+    const pick = (actions) => chooseAction({ decision: { ...decision, actions }, obs, meta: { allowedActions: [] }, blocked: new Set(), hash: "h", allInputs: { password: "hunter2", email: "a@b.c" }, secretKeys: ["password"], thr: {} });
+    return { typed: pick([["type", 1]])?.inputKey, uploaded: pick([["upload", 1]])?.fileKey, element: obs.elements.find((el) => el.id === "f2_e1") };
+  };
+  const same = chosen("https://shop.example/login");
+  assert.deepEqual([same.typed, same.uploaded], ["password", "doc"]);
+  for (const [url, extra] of [["https://evil.example/login"], ["about:blank", { origin: "https://evil.example" }], ["about:srcdoc", { origin: "null" }], ["about:blank"]]) {
+    const other = chosen(url, extra);
+    assert.deepEqual([other.typed, other.uploaded], ["email", undefined], url);
+    assert.match(describeElement(other.element), /in a frame from /);
+  }
+  assert.equal(chosen("about:srcdoc", { origin: "https://shop.example" }).typed, "password");
+});
+
+test("a frame of another site cannot claim to be Business Central", () => {
+  const app = (url) => mergeFrames([frameOf(0, "https://shop.example/", { role: "button", name: "Home" }), frameOf(2, url, { role: "button", name: "New" }, { app: "business-central" })]).app;
+  assert.equal(app("https://evil.example/"), null);
+  assert.equal(app("https://businesscentral.dynamics.com.evil.example/"), null);
+  assert.equal(app("https://shop.example/bc"), "business-central");
+  assert.equal(app("https://businesscentral.dynamics.com/tenant"), "business-central");
+});
+
+test("a secret shown anywhere on the page is hidden, also when it is cut off", () => {
+  const secret = "hunter2-long-secret";
+  const obs = sanitizeObservation(
+    {
+      url: "https://shop.example/",
+      title: secret,
+      errors: [{ field: secret, row: 1, message: `bad ${secret}` }],
+      elements: [{ id: "e1", role: "textbox", name: "Value", column: secret, row: 1, rowLabel: "Key / hunter2-lo…", value: "", href: `/x?p=${secret}`, options: [{ label: secret, value: "1" }] }],
+    },
+    [secret],
+  );
+  assert.ok(!JSON.stringify(obs).includes("hunter2"), JSON.stringify(obs));
+  assert.equal(obs.elements[0].rowLabel, "Key / [secret]…");
+  assert.equal(obs.elements[0].options[0].value, "1");
 });
 
 test("Business Central: with nothing left to type Jev's stop wins, and a started record is never left or repeated", () => {
