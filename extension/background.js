@@ -19,6 +19,8 @@ const RESTRICTED = /^(chrome|edge|brave|about|devtools|chrome-extension|view-sou
 
 let ws = null;
 let status = "offline"; // offline | unpaired | connected | rejected
+let generation = 0; // bumped when the settings change, so a connect that read old settings gives up
+let connecting = null; // the connect() in progress: concurrent triggers share it instead of opening a second socket
 let reconnectTimer = null;
 let pingTimer = null;
 const leases = new Map(); // tabId -> { runId, createdByJev, startedAt }
@@ -42,9 +44,21 @@ function scheduleReconnect(ms = 2000) {
   reconnectTimer = setTimeout(connect, ms);
 }
 
-async function connect() {
+function connect() {
+  // onStartup, onInstalled, the alarm, a settings change and the top-level call can all fire
+  // together; without this guard each would pass the readyState check while awaiting settings()
+  // and open its own socket, and the bridge would drop the older one mid-command.
+  connecting ??= openSocket().finally(() => {
+    connecting = null;
+  });
+  return connecting;
+}
+
+async function openSocket() {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+  const gen = generation;
   const { port, token } = await settings();
+  if (gen !== generation) return;
   if (!token) {
     await setStatus("unpaired", "Paste the token from `jev-browser bridge-token` in the options.");
     return;
@@ -70,10 +84,12 @@ async function connect() {
     onMessage(socket, message);
   };
   socket.onclose = () => {
+    // A lease belongs to the bridge session that took it: once that socket is gone its run can
+    // never release it, so end it here.
+    releaseAll("the jev-browser bridge disconnected", socket);
     if (ws !== socket) return;
     ws = null;
     clearInterval(pingTimer);
-    releaseAll("the jev-browser bridge disconnected");
     if (status !== "rejected") {
       status = "offline";
       setStatus("offline", `No jev-browser process is listening on port ${port}.`);
@@ -105,7 +121,7 @@ async function onMessage(socket, message) {
   const handler = COMMANDS[message.cmd];
   try {
     if (!handler) throw new Error(`unknown command ${message.cmd}`);
-    const result = await handler(message.args ?? {});
+    const result = await handler(message.args ?? {}, socket);
     send({ type: "result", id: message.id, ok: true, result });
   } catch (error) {
     send({ type: "result", id: message.id, ok: false, error: error.message, code: error.code ?? null });
@@ -123,8 +139,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.port || changes.token)) {
     status = "offline";
-    ws?.close();
+    generation += 1;
+    const old = ws;
     ws = null;
+    old?.close();
+    connecting = null;
     connect();
   }
 });
@@ -152,8 +171,8 @@ async function endLease(tabId, reason, { notify = true } = {}) {
   if (notify) send({ type: "event", event: "abort", tabId, runId: lease.runId, reason });
 }
 
-function releaseAll(reason) {
-  for (const tabId of [...leases.keys()]) endLease(tabId, reason, { notify: false });
+function releaseAll(reason, socket) {
+  for (const [tabId, lease] of [...leases.entries()]) if (lease.socket === socket) endLease(tabId, reason, { notify: false });
 }
 
 async function installGuard(tabId) {
@@ -244,11 +263,11 @@ async function inPage(tabId, func, args = []) {
 
 const COMMANDS = {
   async info() {
-    return { version: chrome.runtime.getManifest().version, leases: [...leases.entries()].map(([tabId, l]) => ({ tabId, ...l })) };
+    return { version: chrome.runtime.getManifest().version, leases: [...leases.entries()].map(([tabId, { runId, createdByJev, startedAt }]) => ({ tabId, runId, createdByJev, startedAt })) };
   },
 
   /** Lease an existing tab (e.g. the one Claude in Chrome is using) or open a new one in the Jev group. */
-  async claimTab({ runId, tabId, url, active = true }) {
+  async claimTab({ runId, tabId, url, active = true }, socket) {
     if (!runId) throw fail("claimTab needs a runId");
     let tab;
     let createdByJev = false;
@@ -265,7 +284,7 @@ const COMMANDS = {
       const newGroup = await chrome.tabs.group({ tabIds: [tab.id], ...(groupId !== null ? { groupId } : {}) });
       if (groupId === null) await chrome.tabGroups.update(newGroup, { title: GROUP_TITLE, color: "green" });
     }
-    leases.set(tab.id, { runId, createdByJev, startedAt: Date.now() });
+    leases.set(tab.id, { runId, createdByJev, startedAt: Date.now(), socket });
     if (url && url !== tab.url) await navigation(tab.id, () => chrome.tabs.update(tab.id, { url }), { timeoutMs: 20000 });
     await installGuard(tab.id);
     const fresh = await chrome.tabs.get(tab.id);

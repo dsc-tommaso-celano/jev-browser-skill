@@ -22,6 +22,7 @@ let ctx;
 let chrome;
 let cdp;
 let bridge;
+let connections = 0;
 let skipReason = (await hasChrome()) ? false : "Chrome not installed";
 
 async function freePort() {
@@ -79,6 +80,7 @@ before(async () => {
   ctx.config.extension = { ...ctx.config.extension, port, tokenFile: path.join(ctx.home, "bridge-token"), keepOnSuccess: false, keepOnFailure: false, connectTimeoutMs: 20_000 };
   const token = await ensureBridgeToken(ctx.config.extension.tokenFile);
   bridge = await getBridge({ port, tokenFile: ctx.config.extension.tokenFile });
+  bridge.on("connected", () => (connections += 1));
   chrome = await launchChrome({ userDataDir: path.join(ctx.home, "chrome-ext-profile"), headless: true, extraArgs: [`--load-extension=${EXTENSION_DIR}`, `--disable-extensions-except=${EXTENSION_DIR}`] });
   const version = await (await fetch(`${chrome.cdpUrl}/json/version`)).json();
   cdp = new CdpConnection(version.webSocketDebuggerUrl);
@@ -98,6 +100,12 @@ before(async () => {
     return;
   }
   await bridge.waitForExtension(15_000);
+  await sleep(1500); // let every connect trigger (install, startup, settings change) fire
+});
+
+test(`${backend}: pairing opens exactly one bridge connection`, async (t) => {
+  if (skipReason) return t.skip(skipReason);
+  assert.equal(connections, 1, "concurrent connect triggers opened more than one socket");
 });
 
 after(async () => {
@@ -129,7 +137,7 @@ test(`${backend}: works in a borrowed tab and hands it back open`, async (t) => 
   assert.equal(result.resume.borrowedTab, true);
   const stillThere = await inExtension(`chrome.tabs.get(${tab.tabId}).then((t) => t.url)`);
   assert.equal(stillThere, ctx.url("/pricing"));
-  assert.equal((await bridge.call("info")).leases.length, 0);
+  assert.equal((await bridge.call("info")).leases.some((l) => l.tabId === tab.tabId), false, "the borrowed tab is no longer leased");
   await cdp.send("Target.closeTarget", { targetId: tab.targetId });
 });
 
