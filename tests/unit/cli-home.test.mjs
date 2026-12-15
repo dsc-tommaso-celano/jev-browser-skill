@@ -14,7 +14,7 @@ const run = promisify(execFile);
 
 async function cli(args, { env = {}, home }) {
   try {
-    const { stdout, stderr } = await run(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, HOME: home, ...env }, cwd: home });
+    const { stdout, stderr } = await run(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ...env }, cwd: home });
     return { code: 0, stdout, stderr };
   } catch (error) {
     return { code: typeof error.code === "number" ? error.code : 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };

@@ -8,14 +8,16 @@ description: >
   a real browser (open pages, search, sign in, fill forms, add to cart, start a
   trial, reveal content) without a vision model: it drives ego lite by default
   (reusing the user's logged-in Chrome sessions), or Chrome via DevTools protocol,
-  or Safari via safaridriver. Also use for any raw Jev judgment (noul / choice /
+  or Safari via safaridriver, or the user's own Chrome next to Claude in Chrome
+  through the Jev Bridge extension (Claude plans, Jev runs the mechanical steps in
+  the same tab, and hands the tab back when it is unsure). Also use for any raw Jev judgment (noul / choice /
   score) from the CLI or MCP. Three judging backends are first-class options —
   hosted Jev (the default), a local GGUF readout, and the Kev 4B accuracy tier
   (`jev-browser tier list`). Triggers: "browse", "open the site and …", "use the
   browser to …", "jev browser", "computer use", "自动操作浏览器", "用浏览器完成".
 metadata:
-  version: "0.1.2"
-  requires: "Node 22+, TYPESAFE_API_KEY, ego lite (default) or Chrome or Safari"
+  version: "0.4.0"
+  requires: "Node 22+, TYPESAFE_API_KEY, ego lite (default) or Chrome or Safari or the Jev Bridge extension"
 ---
 
 # jev-browser
@@ -97,7 +99,7 @@ The JSON result carries `status`, `steps`, `finalUrl`, `finalTitle`,
 | `max_steps` / `budget_exhausted` / `timeout` | limits hit | raise the limit or split the goal |
 | `error` | backend or API failure | see `error`; run `doctor` |
 
-Exit codes: 0 success, 3 needs_user, 2 other non-success, 1 usage error.
+Exit codes: 0 success, 3 needs_user, 4 needs_claude, 5 aborted, 2 other non-success, 1 usage error.
 
 ## Look before acting
 
@@ -110,6 +112,64 @@ jev-browser run --dry-run --goal "…" --url https://example.com  # first-step s
 elements with the ids Jev chooses among. Use it to check that the target
 element is listed before spending steps; raise `observation.maxCandidates`
 (default 100, API max 255) for very dense pages.
+
+## Working next to Claude in Chrome (extension backend)
+
+With `--backend extension` (MCP: `backend: "extension"`) Jev drives a tab of the
+user's own Chrome through the **Jev Bridge** extension (`extension/` in the repo).
+It can share a tab with Claude in Chrome. The extension leases one tab per run: the tab shows "Jev is driving this
+tab" with a Stop button, and any real input in it (the user, or Claude in
+Chrome) ends the lease at once. One-time setup is in `extension/README.md`.
+
+When you (Claude) have both Claude in Chrome and `jev_browse`, split the work:
+
+1. Plan the task yourself and break it into concrete subgoals.
+2. Open or pick the tab with Claude in Chrome (`tabs_context_mcp` /
+   `tabs_create_mcp`) and note its tab id.
+3. Give **mechanical** subgoals to `jev_browse` with `backend: "extension"`,
+   `tab_id: <that id>`, `escalate_below: 0.5`, a small `max_steps` (5–10) and
+   every value to type in `inputs` / `secrets`. Examples: navigate a menu,
+   search for a known term, fill a form or an editable grid with known values,
+   click through a flow, attach a file listed in `files`. Iframes, new tabs,
+   hover menus and drag and drop are handled.
+4. Do it yourself with Claude in Chrome when the step needs judgment: comparing
+   options, choosing "the best/cheapest", writing free text, reading a table to
+   decide, canvas apps.
+5. Read the result and act on `status`:
+   - `success`: verify with Claude in Chrome (`read_page`/`get_page_text`) before
+     the next subgoal; the tab is `resume.tabId`.
+   - `needs_claude`: Jev was unsure, or the page refused a value (`pageErrors`). `suggestions` lists what it was weighing;
+     take that step yourself in the same tab, then hand the next mechanical
+     subgoal back to Jev.
+   - `stuck`, `max_steps`: take over the subgoal in the same tab.
+   - `aborted`: the user pressed Stop or used the tab. Ask before resuming.
+   - `needs_user`: a login, CAPTCHA or similar needs the user.
+6. Never call Claude in Chrome on the tab while `jev_browse` is running on it:
+   that counts as taking the tab over and stops Jev.
+
+A tab passed with `tab_id` is never closed by Jev. A tab Jev opened itself goes
+into a "Jev" tab group.
+
+## Business Central
+
+With the extension backend Jev works in Dynamics 365 Business Central the way its page scripting
+does: it waits for the client to be idle, works only on the page on top, and addresses cells by
+column and line.
+
+- **Start anywhere** in the right environment and company. Jev opens standard pages by number, and
+  new empty documents, with `open_page`. For any other page put its name in `inputs.page`; Jev
+  looks it up with Tell Me. A URL with `?page=<number>` works too.
+- **Values** go in `inputs` with clear names, for example `customer_no`, `line1_item_no`,
+  `line1_quantity`, `line2_item_no`. Columns that are scrolled out of view can be filled.
+- **Refused values**: Jev reads the error on the field, tries another fitting input, and never
+  retypes the refused one. If nothing fits, the run ends with `needs_claude`; `reason` and
+  `pageErrors` hold the message. Correct the value and start again in the same tab.
+- **Name inputs after the fields** (`phone_no`, `post_code`, `vat_registration_no`). Such a value can only
+  go into the field with that name. Other names still work, but cost one more question each.
+- Jev does not see the Auto paste and Copilot suggestion buttons unless the goal mentions them, so the
+  user's clipboard stays out of the run.
+- One run starts at most one new record, and does not go back once it has. Use one run per record.
+- Post, release, send, print and delete buttons are only clicked when the goal asks for it.
 
 ## Raw Jev judgments (not browser-specific)
 
@@ -343,7 +403,9 @@ to see what a run would use, start a local tier, or drive one goal by hand witho
 ## MCP (Claude Desktop, Cursor, Codex)
 
 `jev-browser mcp` is a stdio MCP server with tools `jev_browse`, `jev_observe`,
-`jev_judge`, `jev_pick`, `jev_doctor`, `jev_config`. Register it with
+`jev_judge`, `jev_pick`, `jev_doctor`, `jev_config`. With the extension backend the
+MCP server also owns the bridge to the Jev Bridge extension (127.0.0.1:47615), so
+only one MCP host at a time can use that backend. Register it with
 `jev-browser install --targets claude-desktop` (also `cursor-mcp`, `codex-mcp`).
 MCP hosts do not inherit the shell, so the installer stores the API key in
 `~/.config/jev-browser/config.json` (mode 0600); `config set-key --from-env`

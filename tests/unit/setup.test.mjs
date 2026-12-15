@@ -19,7 +19,7 @@ const SKILL_DIR = fileURLToPath(new URL("../../skills/jev-browser", import.meta.
 
 async function cli(args, { env = {}, home, cwd = home } = {}) {
   try {
-    const { stdout, stderr } = await run(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, HOME: home, ...env }, cwd });
+    const { stdout, stderr } = await run(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ...env }, cwd });
     return { code: 0, stdout, stderr };
   } catch (error) {
     return { code: typeof error.code === "number" ? error.code : 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
@@ -167,7 +167,7 @@ test("a successful local-readout setup fetches, starts, persists both values and
     kevRuntime: async () => ({ ok: true, clone: "/none", python: "/none", kind: "ok", detail: "unused" }),
   };
 
-  const out = await setupCommand({ sub: "local-readout", options: { home, env: { HOME: home, PATH: "/nonexistent" }, skillDir: SKILL_DIR, log: () => {} }, deps });
+  const out = await setupCommand({ sub: "local-readout", options: { home, env: { HOME: home, USERPROFILE: home, PATH: "/nonexistent" }, skillDir: SKILL_DIR, log: () => {} }, deps });
   assert.equal(out.code, 0);
   assert.deepEqual(calls.runStep[0].args, [path.join(SKILL_DIR, "bin", "jev-local.mjs"), "--download-only", "--model-name", entry.id], "the launcher's own --download-only fetches");
   assert.deepEqual(calls.startDetached[0].args, ["--detach", "--model-name", entry.id], "the launcher's own --detach serves");
@@ -197,7 +197,7 @@ test("a setup whose endpoint cannot answer still persists the config and names t
   };
 
   await assert.rejects(
-    setupCommand({ sub: "local-readout", options: { home, env: { HOME: home, PATH: "/nonexistent" }, skillDir: SKILL_DIR, log: () => {} }, deps }),
+    setupCommand({ sub: "local-readout", options: { home, env: { HOME: home, USERPROFILE: home, PATH: "/nonexistent" }, skillDir: SKILL_DIR, log: () => {} }, deps }),
     /did not answer the verification question: TypeSafe connection failed[\s\S]*log: .*jev-local-8092\.log/,
   );
   const config = JSON.parse(await fs.readFile(path.join(home, ".config", "jev-browser", "config.json"), "utf8"));

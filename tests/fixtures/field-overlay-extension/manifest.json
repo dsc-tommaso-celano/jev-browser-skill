@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Field overlay (test)",
+  "version": "1.0",
+  "description": "Puts its own frame next to a focused Email field, like a password manager does.",
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*"], "js": ["overlay.js"], "all_frames": true }],
+  "web_accessible_resources": [{ "resources": ["box.html"], "matches": ["<all_urls>"] }]
+}

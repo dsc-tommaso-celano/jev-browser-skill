@@ -57,7 +57,7 @@ async function fetchJson(url, timeoutMs = 3000) {
 }
 
 /** Launch a dedicated Chrome instance. Returns { process, cdpUrl, port, profile }. */
-export async function launchChrome({ executable, userDataDir, headless = false, windowSize = "1280,900", extraArgs = [], log = () => {}, detached = false } = {}) {
+export async function launchChrome({ executable, userDataDir, headless = false, windowSize = "1280,900", extraArgs = [], log = () => {}, detached = false, stdio = "ignore" } = {}) {
   const exe = await findChromeExecutable(executable);
   if (!exe) throw new Error("Chrome not found. Set chrome.executable in the config or CHROME_PATH.");
   const profile = userDataDir ?? path.join(os.tmpdir(), `jev-browser-chrome-${process.pid}`);
@@ -80,7 +80,7 @@ export async function launchChrome({ executable, userDataDir, headless = false, 
     ...extraArgs,
     "about:blank",
   ];
-  const child = spawn(exe, args, { stdio: "ignore", detached });
+  const child = spawn(exe, args, { stdio, detached });
   if (detached) child.unref();
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {

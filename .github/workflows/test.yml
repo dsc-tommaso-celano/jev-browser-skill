@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: 22
       - run: node --version && google-chrome --version
+      # Branded Chrome ignores --load-extension since 137; the extension e2e needs Chrome for Testing.
+      - name: Chrome for Testing (extension e2e)
+        run: |
+          npx --yes @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" > "$RUNNER_TEMP/cft.txt"
+          echo "CHROME_PATH=$(tail -1 "$RUNNER_TEMP/cft.txt" | cut -d' ' -f2-)" >> "$GITHUB_ENV"
       - run: npm test
         env:
           CI: "true"

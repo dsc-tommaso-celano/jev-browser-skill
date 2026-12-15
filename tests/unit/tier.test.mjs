@@ -19,12 +19,12 @@ const run = promisify(execFile);
 /** A clean home with an empty environment: no config file, no TYPESAFE_*, no ./jev-browser.config.json. */
 async function cleanContext() {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "jev-tier-home-"));
-  return { home, env: { PATH: process.env.PATH, HOME: home } };
+  return { home, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home } };
 }
 
 /** Run the CLI and normalize the exit code (execFile rejects on a non-zero one). */
 async function cli(args, { env = {}, home } = {}) {
-  const options = { env: { ...env, ...(home ? { HOME: home } : {}) }, cwd: home ?? os.tmpdir() };
+  const options = { env: { ...env, ...(home ? { HOME: home, USERPROFILE: home } : {}) }, cwd: home ?? os.tmpdir() };
   try {
     const { stdout, stderr } = await run(process.execPath, [BIN, ...args], options);
     return { code: 0, stdout, stderr };

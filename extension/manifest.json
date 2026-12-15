@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Jev Bridge",
+  "version": "0.3.4",
+  "description": "Lets the jev-browser skill drive tabs in your Chrome next to Claude in Chrome, with a visible per-tab lease and a Stop button.",
+  "minimum_chrome_version": "118",
+  "permissions": ["tabs", "tabGroups", "scripting", "storage", "alarms", "webNavigation", "debugger"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Jev Bridge", "default_popup": "options.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "icons": { "128": "icon128.png" }
+}

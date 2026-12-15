@@ -6,6 +6,7 @@
 // speculative ones (click_target when the action may not be a click, etc.) are
 // asked up front and consumed only when relevant.
 import { describeElement, pageStateForModel, summarizeObservation } from "./observe.mjs";
+import { APP as BUSINESS_CENTRAL, RULES as BUSINESS_CENTRAL_RULES, inputsOnPage, pageChoices } from "./business-central.mjs";
 import { looksLikeUrl, truncate } from "./util.mjs";
 
 export const ACTION_DESCRIPTIONS = Object.freeze({
@@ -37,6 +38,30 @@ export const ACTION_DESCRIPTIONS = Object.freeze({
     what: "Load a URL that is provided in `inputs` directly.",
     use_when: "`inputs` contains a URL that is the destination or a necessary starting point for `goal`.",
   },
+  open_page: {
+    what: "Open another page of Business Central directly, or a new empty document.",
+    use_when: "`goal` needs a list, card or new document other than the one `page` shows. Never to leave a document that `goal` still has to fill in.",
+  },
+  hover: {
+    what: "Move the mouse over one element listed in `page.elements` without clicking, to open a menu that appears on hover.",
+    use_when: "The needed item is probably inside a menu that is closed, and clicking its parent would navigate away or do nothing.",
+  },
+  press_key: {
+    what: "Press a single key (Enter, Tab, Escape or an arrow) in the focused element.",
+    use_when: "A value was typed and must be confirmed, a suggestion list must be used, or an open popup must be closed.",
+  },
+  upload: {
+    what: "Attach one of the provided `files` to a file upload or drop zone listed in `page.elements`.",
+    use_when: "`goal` needs a file on this page and the upload does not show it as selected yet.",
+  },
+  drag: {
+    what: "Drag one draggable element listed in `page.elements` and drop it on another one.",
+    use_when: "`goal` asks to move, reorder or assign something that is listed as draggable.",
+  },
+  show_more_elements: {
+    what: "List the next group of elements of this page: `page.omitted_elements` more exist but are not listed.",
+    use_when: "The needed control is not in `page.elements` although this is the right page.",
+  },
   wait: {
     what: "Do nothing for a moment because the page is still loading or a result is still pending.",
     use_when: "The visible text or a dialog indicates loading, processing, or a countdown.",
@@ -54,6 +79,13 @@ export const BLOCKERS = Object.freeze({
   consent_or_permission_dialog: "A modal dialog demanding consent, permissions, or a choice from the user blocks the content and nothing listed dismisses it.",
   error_page: "The page shows an error (not found, access denied, server error, network failure) instead of the expected content.",
   missing_information: "Progress requires information (an account, payment details, a value) that is neither on the page nor in `inputs`.",
+});
+
+export const KEY_DESCRIPTIONS = Object.freeze({
+  Enter: "Confirm the focused field, submit, or activate the focused element.",
+  Tab: "Leave the focused field so its value is accepted, and move to the next one.",
+  Escape: "Close the open popup, menu or suggestion list.",
+  ArrowDown: "Open or move down in the suggestion list of the focused field.",
 });
 
 export const PROGRESS_LEVELS = Object.freeze([
@@ -76,7 +108,7 @@ export function inputsForModel(inputs = {}, secretKeys = []) {
  * Build the state and question set for one controller step.
  * @returns {{ state: object, questions: object, meta: object }}
  */
-export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], previous = null, lastAction = null, historyLength = 1, stepsTaken = 0, visitedUrls = [] }) {
+export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], previous = null, lastAction = null, historyLength = 1, stepsTaken = 0, visitedUrls = [], recentActions = [], capabilities = {}, files = {}, rejectedValues = [] }) {
   const page = pageStateForModel(obs);
   const clickable = obs.elements.filter((el) => el.clickable);
   const editable = obs.elements.filter((el) => el.editable);
@@ -91,17 +123,37 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
   if (obs.scroll.max > 0 && !obs.scroll.atTop) allowedActions.push("scroll_up");
   if (historyLength > 1) allowedActions.push("go_back");
   if (urlInputKeys.length) allowedActions.push("navigate");
+  const fileKeys = Object.keys(files);
+  const hoverables = capabilities.hover ? obs.elements.filter((el) => el.hoverable) : [];
+  const uploads = capabilities.upload && fileKeys.length ? obs.elements.filter((el) => el.role === "file" || el.droppable) : [];
+  const draggables = capabilities.drag ? obs.elements.filter((el) => el.draggable) : [];
+  const dropZones = obs.elements.filter((el) => el.droppable);
+  const dropTargets = draggables.length ? (dropZones.length ? [...new Set([...dropZones, ...draggables])] : obs.elements) : [];
+  const inBusinessCentral = obs.app === BUSINESS_CENTRAL;
+  const pages = inBusinessCentral && capabilities.pages ? pageChoices({ url: obs.url, inputs, secretKeys }) : null;
+  if (pages) allowedActions.push("open_page");
+  if (hoverables.length) allowedActions.push("hover");
+  if (capabilities.keys && (obs.dialog || obs.elements.some((el) => el.focused && el.editable))) allowedActions.push("press_key");
+  if (uploads.length) allowedActions.push("upload");
+  if (draggables.length && dropTargets.length > 1) allowedActions.push("drag");
+  if (capabilities.moreElements && obs.omittedElements > 0) allowedActions.push("show_more_elements");
   allowedActions.push("wait", "stop");
   if (!clickable.length) allowedActions.splice(allowedActions.indexOf("click"), 1);
 
+  const placed = inBusinessCentral ? inputsOnPage(obs.elements, inputs) : [];
   const state = {
     goal,
     inputs: inputsForModel(inputs, secretKeys),
+    ...(placed.length ? { inputs_already_in_their_field: placed } : {}),
+    ...(fileKeys.length ? { files } : {}),
     page,
     previous_page: previous ? summarizeObservation(previous, 600) : null,
     last_action: lastAction,
-    history: { steps_taken: stepsTaken, recent_urls: visitedUrls.slice(-5) },
+    history: { steps_taken: stepsTaken, recent_urls: visitedUrls.slice(-5), recent_actions: recentActions.slice(-12), ...(rejectedValues.length ? { rejected_values: rejectedValues.slice(-6) } : {}) },
   };
+
+  const { error_page: errorPage, ...otherBlockers } = BLOCKERS;
+  const workingPage = inBusinessCentral && editable.length > 0;
 
   const questions = {
     goal_done: {
@@ -112,6 +164,8 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
           "Judge only from `page` (its url, title, headings, visible_text, dialog and elements).",
           "A page that merely offers a way to accomplish `goal` does not count as accomplished.",
           "If `goal` asks to open or view something, it is accomplished when that thing is what `page` shows.",
+          ...(placed.length ? ["`inputs_already_in_their_field` was checked by code: those fields hold exactly the right value."] : []),
+          ...(obs.errors?.length ? ["`page.errors` lists values the page refused. They are not saved: `goal` is not accomplished while an error concerns it."] : []),
           "If `goal` asks to perform an action (submit, add, sign in, start), it is accomplished only when `page` shows the result or confirmation of that action.",
         ],
       },
@@ -124,9 +178,9 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
       type: "choice",
       instructions: {
         question: "Does `page` present an obstacle that an automated browser agent cannot resolve with the listed elements and `inputs`, stopping progress toward `goal`?",
-        rules: ["Pick `none` unless the obstacle is clearly visible in `page`.", "Cookie banners or dialogs that have a listed button to dismiss them are not obstacles."],
+        rules: ["Pick `none` unless the obstacle is clearly visible in `page`.", "Cookie banners or dialogs that have a listed button to dismiss them are not obstacles.", ...(rejectedValues.length ? ["A value refused earlier (`history.rejected_values`) is not an obstacle."] : [])],
       },
-      criteria: { ...BLOCKERS },
+      criteria: workingPage ? otherBlockers : { ...otherBlockers, error_page: errorPage },
     },
     action: {
       type: "choice",
@@ -137,6 +191,8 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
           "Use `type` only when a value in `inputs` belongs in a listed text field.",
           "Use `stop` when `goal` is already accomplished or nothing listed can help.",
           "Consider `last_action` and `history`: do not repeat an action that produced no change.",
+          ...(obs.errors?.length ? ["`page.errors` is not empty: deal with it before anything else. Type a different fitting value from `inputs` into the field it names, never one listed in `history.rejected_values`. If no other input fits that field, choose `stop`."] : []),
+          ...(inBusinessCentral ? BUSINESS_CENTRAL_RULES : []),
         ],
       },
       criteria: Object.fromEntries(allowedActions.map((a) => [a, ACTION_DESCRIPTIONS[a]])),
@@ -192,6 +248,34 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
       criteria: { ...Object.fromEntries(selects.map((el) => [el.id, describeElement(el)])), none: "No listed dropdown needs changing." },
     };
   }
+  const elementChoice = (question, list, none) => ({
+    type: "choice",
+    instructions: { question },
+    criteria: { ...Object.fromEntries(list.map((el) => [el.id, describeElement(el)])), none },
+  });
+  if (pages) {
+    questions.page_target = {
+      type: "choice",
+      instructions: { question: "If the next action is opening another page of Business Central, which page does `goal` need?", rules: ["To create a document choose the new, empty one.", "Choose `none` if no option is the needed page."] },
+      criteria: { ...pages, none: "None of these pages is needed." },
+    };
+  }
+  if (hoverables.length) questions.hover_target = elementChoice("If the next action is hovering, which element in `page.elements` opens the menu that helps `goal`?", hoverables, "No listed element should be hovered.");
+  if (uploads.length) {
+    questions.upload_target = elementChoice("If the next action is attaching a file, which file upload or drop zone should receive it?", uploads, "No listed upload fits.");
+    questions.upload_file = {
+      type: "choice",
+      instructions: { question: "If the next action is attaching a file, which entry of `files` should be attached?" },
+      criteria: { ...Object.fromEntries(fileKeys.map((key) => [key, `files.${key} = "${files[key]}"`])), none: "No provided file belongs there." },
+    };
+  }
+  if (allowedActions.includes("drag")) {
+    questions.drag_source = elementChoice("If the next action is drag and drop, which element should be dragged?", draggables, "Nothing should be dragged.");
+    questions.drag_target = elementChoice("If the next action is drag and drop, on which element should it be dropped?", dropTargets, "No listed element is the right place.");
+  }
+  if (allowedActions.includes("press_key")) {
+    questions.key = { type: "choice", instructions: { question: "If the next action is pressing a key, which key should be pressed?" }, criteria: { ...KEY_DESCRIPTIONS } };
+  }
   if (urlInputKeys.length > 1) {
     questions.navigate_target = {
       type: "choice",
@@ -212,6 +296,7 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
     questions,
     meta: {
       allowedActions,
+      pages,
       clickableIds: clickable.map((el) => el.id),
       editableIds: editable.map((el) => el.id),
       selectIds: selects.map((el) => el.id),
@@ -219,6 +304,29 @@ export function buildStepQuestions({ obs, goal, inputs = {}, secretKeys = [], pr
       urlInputKeys,
       questionCount: Object.keys(questions).length,
       candidateCount: clickable.length + editable.length + selects.length,
+    },
+  };
+}
+
+/** Second, dependent request: which input belongs in the field that was chosen. */
+export function buildFieldValueQuestions({ obs, element, goal, inputs, inputKeys, secretKeys = [] }) {
+  const { visible_text: text, elements, ...page } = pageStateForModel(obs);
+  return {
+    state: {
+      goal,
+      inputs: inputsForModel(Object.fromEntries(inputKeys.map((key) => [key, inputs[key]])), secretKeys),
+      page: { ...page, visible_text: truncate(text, 600), elements: elements.filter((el) => el.id === element.id) },
+      field: describeElement(element),
+    },
+    questions: {
+      type_value: {
+        type: "choice",
+        instructions: {
+          question: "Which entry of `inputs` belongs in the text field `field`?",
+          rules: ["Match the field's label, column, row and type to the meaning of the input key.", "Choose `none` if no provided input belongs there."],
+        },
+        criteria: { ...Object.fromEntries(inputKeys.map((key) => [key, secretKeys.includes(key) ? `inputs.${key} (a secret value)` : `inputs.${key} = "${truncate(String(inputs[key]), 80)}"`])), none: "No provided input belongs in this field." },
+      },
     },
   };
 }
@@ -245,6 +353,7 @@ export function buildSelectOptionQuestions({ obs, element, goal, inputs = {}, se
 export function interpretAnswers(answers, meta) {
   const rankedWithoutNone = (id) => (answers[id]?.ranked ?? []).filter(([key]) => key !== "none");
   const noneP = (id) => answers[id]?.probabilities?.none ?? 0;
+  const rankedAboveNone = (id) => rankedWithoutNone(id).filter(([, p]) => p > noneP(id));
   const blocker = answers.blocker;
   return {
     goalDone: answers.goal_done?.noul ?? 0,
@@ -261,6 +370,13 @@ export function interpretAnswers(answers, meta) {
     selectTargets: rankedWithoutNone("select_target"),
     selectNone: noneP("select_target"),
     navigateTargets: answers.navigate_target?.ranked ?? [],
+    pageTargets: rankedAboveNone("page_target"),
+    hoverTargets: rankedAboveNone("hover_target"),
+    uploadTargets: rankedAboveNone("upload_target"),
+    uploadFiles: rankedAboveNone("upload_file"),
+    dragSources: rankedAboveNone("drag_source"),
+    dragTargets: rankedAboveNone("drag_target"),
+    keys: answers.key?.ranked ?? [],
     progress: answers.progress ? { score: answers.progress.score, probabilities: answers.progress.probabilities, confidence: answers.progress.confidence } : null,
   };
 }
