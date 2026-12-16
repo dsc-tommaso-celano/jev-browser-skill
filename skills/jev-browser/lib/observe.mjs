@@ -524,7 +524,8 @@ const originOf = ({ origin, url }) => origin ?? (URL.canParse(url) ? new URL(url
  * Merge the per-frame observations of one tab into a single observation. Element ids of sub-frames
  * are prefixed with their frame ("f12_e3") so an action can be routed back to the right frame.
  * Elements in a frame of another site carry its `frameOrigin`; secrets and files never go there, and
- * such a frame cannot claim to be Business Central.
+ * such a frame cannot turn on the Business Central actions. `guarded` is true when any frame looks like
+ * Business Central: the limits on posting, sending and pasting then apply.
  */
 export function mergeFrames(frames, { maxCandidates = 100, offset = 0, maxTextChars = 3000, maxHeadings = 12 } = {}) {
   const top = frames.find((f) => f.frameId === 0)?.observation ?? frames[0].observation;
@@ -549,6 +550,7 @@ export function mergeFrames(frames, { maxCandidates = 100, offset = 0, maxTextCh
     errors: bySize.flatMap((f) => f.observation.errors ?? []),
     notices: bySize.flatMap((f) => f.observation.notices ?? []).slice(0, 3),
     app: bySize.filter((f) => !foreign(f) || BUSINESS_CENTRAL_HOST.test(originOf(f.observation))).map((f) => f.observation.app).find(Boolean) ?? null,
+    guarded: frames.some((f) => f.observation.app),
     scroll: scrolling?.observation.scroll ?? top.scroll,
     scrollFrameId: scrolling?.frameId ?? 0,
     elements: listed,

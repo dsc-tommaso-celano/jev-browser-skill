@@ -44,11 +44,14 @@ export function deepMerge(base, patch) {
   return out;
 }
 
+/** Each secret as typed and as it looks inside a URL, longest first. */
+export const secretForms = (secrets) => [...new Set(secrets.flatMap((s) => [s, encodeURIComponent(s.toWellFormed()), new URLSearchParams({ s }).toString().slice(2)]))].sort((a, b) => b.length - a.length);
+
 /** Replace every secret value inside a string or JSON-like structure. */
 export function redact(value, secrets = []) {
   const list = secrets.filter((s) => typeof s === "string" && s.length >= 3);
   if (list.length === 0) return value;
-  const scrub = (text) => list.reduce((acc, s) => acc.split(s).join("[REDACTED]"), text);
+  const scrub = (text) => secretForms(list).reduce((acc, s) => acc.split(s).join("[REDACTED]"), text);
   if (typeof value === "string") return scrub(value);
   if (Array.isArray(value)) return value.map((item) => redact(item, list));
   if (isRecord(value)) {

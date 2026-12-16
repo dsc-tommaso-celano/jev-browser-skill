@@ -4,7 +4,7 @@ import path from "node:path";
 import { buildFieldValueQuestions, buildSelectOptionQuestions, buildStepQuestions, interpretAnswers } from "./questions.mjs";
 import { inputsForField, inputsOnPage, invitesForeignValues, namesField, needsExplicitGoal, namedPage, pageUrl, startsNewRecord } from "./business-central.mjs";
 import { elementFingerprint, describeElement, describeError, keywordsFor, observationHash, summarizeObservation } from "./observe.mjs";
-import { JsonlWriter, ensureDir, extractQuoted, nowIso, redact, runId as makeRunId, sleep, truncate, writeJson } from "./util.mjs";
+import { JsonlWriter, ensureDir, extractQuoted, nowIso, redact, runId as makeRunId, secretForms, sleep, truncate, writeJson } from "./util.mjs";
 
 export const STATUS = Object.freeze({
   success: "success", // goal_done above threshold
@@ -34,7 +34,7 @@ const GOAL_DONE_WITH_INPUTS = 0.5;
  *   tellMe?(text), announced as `capabilities.pages`: opens Business Central pages by number or name
  *   historyLength?() -> number      describe() -> {backend, ...ids for resume}
  */
-export async function runGoal({ driver, client, config, goal, startUrl, inputs = {}, secrets = {}, files = {}, log = () => {}, onStep, screenshotPath, stepScreenshotsDir, runId = makeRunId(), thresholds = null }) {
+export async function runGoal({ driver, client: judge, config, goal, startUrl, inputs = {}, secrets = {}, files = {}, log: write = () => {}, onStep, screenshotPath, stepScreenshotsDir, runId = makeRunId(), thresholds = null }) {
   const startedAt = Date.now();
   const thr = config.thresholds;
   const allInputs = { ...inputs, ...secrets };
@@ -44,6 +44,13 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
   }
   const secretKeys = Object.keys(secrets);
   const secretValues = Object.values(secrets).map(String);
+  const log = (message) => write(redact(message, secretValues));
+  const client = {
+    get totals() {
+      return judge.totals;
+    },
+    systemOne: (request) => judge.systemOne(redact(request, secretValues)),
+  };
 
   const journalDir = config.keepJournal ? path.join(config.journalDir, runId) : null;
   const journal = journalDir ? new JsonlWriter(path.join(journalDir, "steps.jsonl")) : null;
@@ -66,7 +73,7 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
   let elementOffset = 0;
   const observe = async () => {
     const seen = sanitizeObservation(await driver.observe({ keywords, ...(elementOffset ? { offset: elementOffset } : {}) }), secretValues);
-    return seen.app ? { ...seen, elements: seen.elements.filter((el) => !invitesForeignValues(el, goal)) } : seen;
+    return seen.app || seen.guarded ? { ...seen, elements: seen.elements.filter((el) => !invitesForeignValues(el, goal)) } : seen;
   };
   const fileNames = Object.fromEntries(Object.entries(files).map(([key, file]) => [key, path.basename(file)]));
   if (stepScreenshotsDir) await ensureDir(stepScreenshotsDir);
@@ -102,7 +109,7 @@ export async function runGoal({ driver, client, config, goal, startUrl, inputs =
     Object.assign(result, extra, {
       status,
       steps: memory.history.length,
-      finalUrl: obs?.url ?? null,
+      finalUrl: redact(obs?.url ?? null, secretValues),
       finalTitle: obs?.title ?? null,
       finalTextExcerpt: obs ? summarizeObservation(obs, 300).text_excerpt : null,
       usage: { ...client.totals, costUsd: Number(client.totals.costUsd.toFixed(6)) },
@@ -320,7 +327,7 @@ const MIN_SECRET_PREFIX = 4;
 
 /** Never let a secret that was typed into the page travel back to the model or the journal. */
 export function sanitizeObservation(obs, secretValues = []) {
-  const values = secretValues.filter((v) => typeof v === "string" && v.length >= 3);
+  const values = secretForms(secretValues.filter((v) => typeof v === "string" && v.length >= 3));
   if (values.length === 0) return obs;
   const hide = (text, secret) => {
     let shown = text.split(secret).join("[secret]");
@@ -383,7 +390,7 @@ export function chooseAction({ decision, obs, meta, blocked, tried = new Set(), 
         if (decision.clickNone > best) break; // the model prefers "none": clicking is not viable now
         for (const [id] of decision.clickTargets) {
           const el = byId.get(id);
-          if (!el || (obs.app && (needsExplicitGoal(el, goal) || (recordStarted && startsNewRecord(el))))) continue;
+          if (!el || ((obs.app || obs.guarded) && needsExplicitGoal(el, goal)) || (obs.app && recordStarted && startsNewRecord(el))) continue;
           push({ kind: "click", id, key: `click:${elementFingerprint(el)}`, label: `clicked ${describeElement(el)}` });
         }
         break;

@@ -144,7 +144,7 @@ const GUARDED = Object.freeze([
   { action: /^(print|stampa)\b/i, asked: asks("print(?:s|ing)?", `${MUST_BE}printed`, "stampa(?:re|l[oaie]|rl[oaie])?") },
 ]);
 
-const NOT_WANTED = /\b(?:do not|don['’]?t|does not|must not|should not|never|without|not|non|senza)\b[^.,;:\n]*?(?=$|[.,;:\n]|\b(?:but|then|ma|poi)\b)/giu;
+const NOT_WANTED = /\b(?:do not|don['’]?t|does not|must not|should not|cannot|can['’]?t|never|without|avoid|not|nor|neither|no(?!\.)|non|senza|nessun[oa]?|né)(?![\p{L}\p{N}_])[^.;]*?(?=$|[.;]|\b(?:but|then|ma|poi)\b)/giu;
 const FIELD_WORDS = /\bpost(?:al)?[ _-]?(?:codes?|office|box)\b|\bposting[ _-](?!the\b|it\b|this\b|that\b|them\b|an?\b|sales\b|purchase\b)\w+|\b(?:release|delete|print|send)[ _-](?:date|status|code|type|no|number|statements?)\b/giu;
 
 /** True for a button that posts, releases, deletes, sends or prints when the goal never asks for it. */

@@ -426,7 +426,10 @@ test("a field name, a finished state or a refusal in the goal is not a request t
   assert.equal(blocked("Release", "List the released orders"), true);
   assert.equal(blocked("Print...", "Create a customer for the blueprint shop"), true);
   assert.equal(blocked("Post...", "Set the posting date, then post the order"), false);
-  assert.equal(blocked("Post...", "Do not print it, post it"), false);
+  assert.equal(blocked("Post...", "Do not print it, but post it"), false);
+  for (const name of ["Post...", "Release", "Send", "Delete"]) {
+    for (const goal of ["Do not post, release, delete or send it", "Create the order. Never post, release, delete, send", "Do not:\n- post\n- release\n- delete\n- send", "Non registrare, rilasciare, eliminare, inviare: no post, no release, no delete, no send", "You cannot post, release, delete or send it"]) assert.equal(blocked(name, goal), true, `${name}: ${goal}`);
+  }
   assert.equal(blocked("Post...", "The invoice must be posted"), false);
   assert.equal(blocked("Registra", "Crea l'ordine e registralo"), false);
   assert.equal(blocked("Release", "Create the order and release it"), false);
@@ -462,6 +465,10 @@ test("a frame of another site cannot claim to be Business Central", () => {
   const app = (url) => mergeFrames([frameOf(0, "https://shop.example/", { role: "button", name: "Home" }), frameOf(2, url, { role: "button", name: "New" }, { app: "business-central" })]).app;
   assert.equal(app("https://evil.example/"), null);
   assert.equal(app("https://businesscentral.dynamics.com.evil.example/"), null);
+  const portal = mergeFrames([frameOf(0, "https://portal.example/", { role: "button", name: "Home" }), frameOf(2, "https://bc.example/", { role: "button", name: "Post..." }, { app: "business-central" })]);
+  const press = (goal) => chooseAction({ decision: { actions: [["click", 1]], clickTargets: [["f2_e1", 1]], clickNone: 0 }, obs: portal, meta: { allowedActions: [] }, blocked: new Set(), hash: "h", allInputs: {}, thr: {}, goal });
+  assert.equal(press("Create an order"), null);
+  assert.equal(press("Post the order")?.id, "f2_e1");
   assert.equal(app("https://shop.example/bc"), "business-central");
   assert.equal(app("https://businesscentral.dynamics.com/tenant"), "business-central");
 });

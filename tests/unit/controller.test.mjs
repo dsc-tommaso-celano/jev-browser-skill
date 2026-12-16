@@ -172,6 +172,21 @@ test("controller types a secret without sending it to the model, then submits", 
   assert.equal(journal.includes("hunter2"), false, "secret never reaches the journal");
 });
 
+test("a secret in the page address never reaches the model, the log or the result", async () => {
+  const secret = "hunter 2&é";
+  const url = `http://x/done?${new URLSearchParams({ a: secret })}&b=${encodeURIComponent(secret)}`;
+  const driver = new FakeDriver({ done: sampleObs({ url, title: "Done" }) }, "done");
+  const sent = [];
+  const client = scriptedClient((state, questions) => {
+    sent.push(JSON.stringify({ state, questions }));
+    return baseAnswers(questions, () => ({ goal_done: noul(0.99), blocker: choice({ none: 1 }) }));
+  });
+  const config = await tempConfig();
+  const result = await runGoal({ driver, client, config, goal: "Sign in", startUrl: url, secrets: { password: secret }, log: (line) => sent.push(line) });
+  assert.equal(result.status, STATUS.success);
+  assert.doesNotMatch([...sent, result.finalUrl].join("\n"), /hunter/);
+});
+
 test("controller hands off on a confident blocker", async () => {
   const pages = { admin: sampleObs({ url: "http://x/admin", title: "Restricted", text: "Administrator access required", elements: [], scroll: { y: 0, max: 0, atTop: true, atBottom: true } }) };
   const driver = new FakeDriver(pages, "admin");
